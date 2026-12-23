@@ -27,7 +27,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * {@link ShellTool} 门面委托测试：验证按模式持有独立会话与监听器委托。
@@ -88,6 +91,39 @@ class ShellToolFacadeTest {
             assertInstanceOf(ShellResult.Failed.class, normalResult).reason());
         assertEquals(0, rootProcess.commands().size());
         assertEquals(0, normalProcess.commands().size());
+    }
+
+    @Test
+    void concurrentObtainInitializesRequestedSessions() throws Exception {
+        List<String> started = Collections.synchronizedList(new ArrayList<>());
+        FakeProcess rootProcess = new FakeProcess(cmd -> FakeProcess.Reply.ok("from-root"));
+        FakeProcess normalProcess = new FakeProcess(cmd -> FakeProcess.Reply.ok("from-normal"));
+        ShellTool.setProcessFactoryForTest(command -> {
+            started.add(command);
+            return "su".equals(command) ? rootProcess : normalProcess;
+        });
+
+        int threads = 8;
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(threads);
+        for (int i = 0; i < threads; i++) {
+            final boolean isRoot = i % 2 == 0;
+            new Thread(() -> {
+                try {
+                    start.await();
+                    ShellTool.obtain(isRoot);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    done.countDown();
+                }
+            }).start();
+        }
+        start.countDown();
+        assertTrue(done.await(5, TimeUnit.SECONDS));
+        assertTrue(started.contains("su"));
+        assertTrue(started.contains("sh"));
+        assertEquals(2, started.size());
     }
 
     private static String[] outputs(ShellResult result) {

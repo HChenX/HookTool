@@ -106,7 +106,7 @@ public final class PrefsTool {
      * @throws IllegalArgumentException 无法确定偏好设置文件名称时抛出
      */
     @NonNull
-    private static String initPrefsName(@NonNull String name) {
+    static String initPrefsName(@NonNull String name) {
         if (!name.isEmpty()) {
             return name;
         }

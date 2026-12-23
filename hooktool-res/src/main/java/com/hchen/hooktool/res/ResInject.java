@@ -75,6 +75,10 @@ public final class ResInject {
      * {@code getInt -> getInteger} 等别名；{@link ConcurrentHashMap#computeIfAbsent} 保证并发安全。
      */
     private static final ConcurrentHashMap<TypedArrayInvokerKey, XposedInterface.Invoker<?, Method>> sTypedArrayInvokers = new ConcurrentHashMap<>();
+    /**
+     * Resources 替换用 Invoker 缓存，按方法对象复用，避免每次 ID 替换重复创建。
+     */
+    private static final ConcurrentHashMap<Method, XposedInterface.Invoker<?, Method>> sResourceInvokers = new ConcurrentHashMap<>();
 
     private static final AbsHook sHookResBefore = new AbsHook() {
         @Override
@@ -600,9 +604,9 @@ public final class ResInject {
             case ID -> {
                 try {
                     params[0] = replacement.second;
-                    return HookInterop.getMethodInvoker(method)
-                        .setType(XposedInterface.Invoker.Type.ORIGIN)
-                        .invoke(res, params);
+                    XposedInterface.Invoker<?, Method> invoker = sResourceInvokers.computeIfAbsent(method,
+                        m -> HookInterop.getMethodInvoker(m).setType(XposedInterface.Invoker.Type.ORIGIN));
+                    return invoker.invoke(res, params);
                 } catch (InvocationTargetException | IllegalAccessException e) {
                     throw new IllegalStateException(e);
                 }

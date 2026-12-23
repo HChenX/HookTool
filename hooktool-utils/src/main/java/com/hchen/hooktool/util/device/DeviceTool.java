@@ -71,8 +71,10 @@ public final class DeviceTool {
      */
     private static final Pattern VERSION_PATTERN = Pattern.compile("(\\d+)(?:\\.(\\d+))?");
 
-    private static final String BRAND_LOWER = Build.BRAND.toLowerCase(Locale.ROOT);
-    private static final String MANUFACTURER_LOWER = Build.MANUFACTURER.toLowerCase(Locale.ROOT);
+    private static final String BRAND_LOWER =
+        Build.BRAND == null ? "" : Build.BRAND.toLowerCase(Locale.ROOT);
+    private static final String MANUFACTURER_LOWER =
+        Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.toLowerCase(Locale.ROOT);
     /**
      * 小米系设备品牌名称数组，包含 {@code "xiaomi"} 和 {@code "redmi"}。
      */
@@ -117,7 +119,7 @@ public final class DeviceTool {
      * @param raw 系统属性原始值
      * @return 解析结果；无法解析时返回 {@code -1f}
      */
-    private static float parseMiuiVersion(@NonNull String raw) {
+    static float parseMiuiVersion(@NonNull String raw) {
         String value = raw.trim();
         if (!value.isEmpty() && (value.charAt(0) == 'V' || value.charAt(0) == 'v')) {
             value = value.substring(1).trim();
@@ -145,7 +147,7 @@ public final class DeviceTool {
      * @param raw 系统属性原始值
      * @return 解析结果；无法解析时返回 {@code -1f}
      */
-    private static float parseVersion(@NonNull String raw) {
+    static float parseVersion(@NonNull String raw) {
         Matcher matcher = VERSION_PATTERN.matcher(raw.trim());
         if (!matcher.find()) {
             return -1f;

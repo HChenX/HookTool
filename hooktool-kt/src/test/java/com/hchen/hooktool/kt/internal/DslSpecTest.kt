@@ -425,6 +425,33 @@ class DslSpecTest {
         }
     }
 
+    @Test
+    fun duplicateExplicitGroupIdFailsFastAndCanBeReusedAfterUnhook() {
+        val env = FakeXposedEnv().activate()
+        try {
+            val first = hook(Stub::class.java) {
+                groupId("dup-explicit")
+                method("onCreate") { }
+            }
+            assertThrows(IllegalStateException::class.java) {
+                hook(Stub::class.java) {
+                    groupId("dup-explicit")
+                    method("dispatch") { }
+                }
+            }
+            first.unhook()
+            val second = hook(Stub::class.java) {
+                groupId("dup-explicit")
+                method("dispatch") { }
+            }
+            assertEquals("dup-explicit", second.id)
+            second.unhook()
+        } finally {
+            GroupIds.reset()
+            HookRegistry.clear()
+        }
+    }
+
     // ---------------------------- failure rollback ----------------------------
 
     @Test

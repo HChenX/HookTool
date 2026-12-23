@@ -10,4 +10,11 @@ dependencies {
     implementation project(':hooktool-reflect')
     implementation project(':hooktool-common')
     compileOnly libs.annotation
+
+    testImplementation libs.junit.jupiter
+    testRuntimeOnly libs.junit.platform.launcher
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
 }

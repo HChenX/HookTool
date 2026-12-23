@@ -63,10 +63,6 @@ class HookGroup internal constructor(
      * 分组标识。
      */
     val id: String,
-    /**
-     * 是否由安装阶段自动分配（自动分配的标识在卸载时归还）。
-     */
-    internal val autoId: Boolean = false,
 ) {
     private val lock = Any()
     private val hooks = mutableListOf<AbsHook>()
@@ -122,7 +118,7 @@ class HookGroup internal constructor(
             }
             HookRegistry.unregister(hook)
         }
-        if (autoId) GroupIds.release(id)
+        GroupIds.release(id)
     }
 
     internal fun add(hook: AbsHook, handle: XposedInterface.HookHandle, signature: String) {

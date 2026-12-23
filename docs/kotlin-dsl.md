@@ -164,7 +164,7 @@ hook(MyTarget::class.java) {
 }
 ```
 
-`HookGroup.id` 就是 `groupId` 的值。`groupId` 同时是热重载状态键的前缀（`dsl:<groupId>:`），不同分组互不冲突。不指定时使用由目标类名与排序后的成员签名派生的稳定默认值（形如 `hook:<类名>:<hash>`，与声明顺序无关）；同一进程内重复的默认 groupId 会自动追加 `#2` 并告警，`unhook()` 后自动分配的标识会归还。
+`HookGroup.id` 就是 `groupId` 的值。`groupId` 同时是热重载状态键的前缀（`dsl:<groupId>:`），不同分组互不冲突。显式 `groupId` 若在当前进程内重复会在安装时立即抛出 `IllegalStateException`；不指定时使用由目标类名与排序后的成员签名派生的稳定默认值（形如 `hook:<类名>:<hash>`，与声明顺序无关），同一进程内重复的默认 groupId 会自动追加 `#2` 并告警。`unhook()` 后分配的标识会归还。
 
 热重载状态 key 在 `HookRegistry.saveState`（由 `ModuleEntrance` 调用）中全局合并：不同 Hook 实例写入同名 key 会抛 `IllegalStateException` 并拒绝本次热重载。DSL 状态已按 groupId 隔离；自定义状态键请保持唯一。
 

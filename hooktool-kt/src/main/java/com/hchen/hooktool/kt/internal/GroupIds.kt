@@ -82,7 +82,21 @@ internal object GroupIds {
     }
 
     /**
-     * 归还已分配的默认 groupId。
+     * 预留显式指定的 groupId，重复时立即抛错，避免拖到热重载状态合并时才暴露。
+     *
+     * @param id 显式分组标识
+     * @throws IllegalStateException 当前进程内已存在相同标识
+     */
+    fun reserveExplicit(id: String) {
+        synchronized(lock) {
+            if (!allocated.add(id)) {
+                throw IllegalStateException("Duplicate groupId: '$id'.")
+            }
+        }
+    }
+
+    /**
+     * 归还已分配的 groupId。
      *
      * @param id 分配到的标识
      */

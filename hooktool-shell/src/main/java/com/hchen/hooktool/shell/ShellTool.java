@@ -87,15 +87,7 @@ public final class ShellTool {
      */
     @NonNull
     public static ShellTool obtain() {
-        boolean isRoot = sIsRoot;
-        ShellSession session = sessionFor(isRoot);
-        if (!session.isActive()) {
-            String[] commands = sShellCommands;
-            validateShellCommands(commands);
-            session.init(isRoot ? commands[0] : commands[1]);
-        }
-        sActiveSession = session;
-        return sInstance;
+        return obtainFor(sIsRoot);
     }
 
     /**
@@ -107,7 +99,19 @@ public final class ShellTool {
     @NonNull
     public static ShellTool obtain(boolean isRoot) {
         setRoot(isRoot);
-        return obtain();
+        return obtainFor(isRoot);
+    }
+
+    @NonNull
+    private static ShellTool obtainFor(boolean isRoot) {
+        ShellSession session = sessionFor(isRoot);
+        if (!session.isActive()) {
+            String[] commands = sShellCommands;
+            validateShellCommands(commands);
+            session.init(isRoot ? commands[0] : commands[1]);
+        }
+        sActiveSession = session;
+        return sInstance;
     }
 
     /**
@@ -307,21 +311,17 @@ public final class ShellTool {
         Process process = null;
         try {
             process = processFactory.start("su -c true");
-            // 丢弃子进程输出，防止输出填满管道缓冲导致 waitFor 永久阻塞。
-            try (InputStream ignored = process.getInputStream();
-                 InputStream ignoredErr = process.getErrorStream()) {
-                if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
-                    if (execListener != null) {
-                        execListener.onRootResult(false, "-1");
-                    }
-                    return false;
-                }
-                int exitCode = process.exitValue();
+            if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
                 if (execListener != null) {
-                    execListener.onRootResult(exitCode == 0, String.valueOf(exitCode));
+                    execListener.onRootResult(false, "-1");
                 }
-                return exitCode == 0;
+                return false;
             }
+            int exitCode = process.exitValue();
+            if (execListener != null) {
+                execListener.onRootResult(exitCode == 0, String.valueOf(exitCode));
+            }
+            return exitCode == 0;
         } catch (IOException e) {
             AndroidLog.logE(TAG, "Error executing 'su -c true' for root check.", e);
             if (execListener != null) {
@@ -337,8 +337,20 @@ public final class ShellTool {
             return false;
         } finally {
             if (process != null) {
+                // 先终止进程再关闭流，避免挂起的子进程阻塞关闭动作。
                 process.destroy();
+                closeQuietly(process.getInputStream());
+                closeQuietly(process.getErrorStream());
             }
+        }
+    }
+
+    private static void closeQuietly(@Nullable InputStream stream) {
+        if (stream == null) return;
+        try {
+            stream.close();
+        } catch (IOException ignored) {
+            // 进程已销毁，忽略收尾关闭异常。
         }
     }
 

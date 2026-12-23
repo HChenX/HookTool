@@ -183,7 +183,8 @@ public final class ShellSession {
      */
     @Nullable
     private synchronized StreamThread detachStaleSession() {
-        if (process == null && os == null && streamThread == null) {
+        // 并发 init() 时其他线程可能已先完成初始化，不得销毁刚启动的活跃会话。
+        if (isActive() || (process == null && os == null && streamThread == null)) {
             return null;
         }
         StreamThread stale = streamThread;

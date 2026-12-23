@@ -46,8 +46,14 @@ internal object Installer {
      * @return 整个代码块的句柄
      */
     fun install(spec: ClassSpec): HookGroup {
-        val groupId = spec.groupId ?: GroupIds.allocate(GroupIds.defaultId(spec))
-        val group = HookGroup(groupId, autoId = spec.groupId == null)
+        val explicitId = spec.groupId
+        val groupId = if (explicitId != null) {
+            GroupIds.reserveExplicit(explicitId)
+            explicitId
+        } else {
+            GroupIds.allocate(GroupIds.defaultId(spec))
+        }
+        val group = HookGroup(groupId)
         group.setReloadHandlers(spec.onReloading, spec.onReloaded)
         try {
             installMembers(spec, group)
