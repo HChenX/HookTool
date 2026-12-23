@@ -50,6 +50,10 @@ public final class HookConfig {
     private static volatile boolean sHookSuccessLogEnabled;
 
     /**
+     * 关闭全部日志输出。
+     */
+    public static final int LOG_OFF = 0;
+    /**
      * 错误等级，仅输出错误。
      */
     public static final int LOG_E = 1;
@@ -66,7 +70,7 @@ public final class HookConfig {
      */
     public static final int LOG_D = 4;
 
-    @IntDef({LOG_E, LOG_W, LOG_I, LOG_D})
+    @IntDef({LOG_OFF, LOG_E, LOG_W, LOG_I, LOG_D})
     @Retention(RetentionPolicy.SOURCE)
     private @interface LogLevel {
     }
@@ -89,13 +93,13 @@ public final class HookConfig {
      * @param logTag 日志标签
      */
     public static void setLogTag(@NonNull String logTag) {
-        sLogTag = logTag;
+        sLogTag = Objects.requireNonNull(logTag, "log tag must not be null");
     }
 
     /**
      * 设置日志等级阈值。
      *
-     * @param logLevel 日志等级，取值为 {@link #LOG_E}、{@link #LOG_W}、{@link #LOG_I}、{@link #LOG_D}
+     * @param logLevel 日志等级，取值为 {@link #LOG_OFF}、{@link #LOG_E}、{@link #LOG_W}、{@link #LOG_I}、{@link #LOG_D}
      */
     public static void setLogLevel(@LogLevel int logLevel) {
         sLogLevel = logLevel;
@@ -107,7 +111,7 @@ public final class HookConfig {
      * @param prefsName 配置文件名
      */
     public static void setPrefsName(@NonNull String prefsName) {
-        sPrefsName = prefsName;
+        sPrefsName = Objects.requireNonNull(prefsName, "prefs name must not be null");
     }
 
     /**

@@ -49,19 +49,29 @@ class FakeProcess extends Process {
         final String exitCode;
         final String[] outputs;
         final String[] errors;
+        final boolean noTrailingNewline;
 
         Reply(String exitCode, String[] outputs, String[] errors) {
+            this(exitCode, outputs, errors, false);
+        }
+
+        Reply(String exitCode, String[] outputs, String[] errors, boolean noTrailingNewline) {
             this.exitCode = exitCode;
             this.outputs = outputs;
             this.errors = errors;
+            this.noTrailingNewline = noTrailingNewline;
         }
 
         static Reply ok(String... outputs) {
-            return new Reply("0", outputs, new String[0]);
+            return new Reply("0", outputs, new String[0], false);
+        }
+
+        static Reply okWithoutTrailingNewline(String output) {
+            return new Reply("0", new String[]{output}, new String[0], true);
         }
 
         static Reply fail(String exitCode, String... errors) {
-            return new Reply(exitCode, new String[0], errors);
+            return new Reply(exitCode, new String[0], errors, false);
         }
     }
 
@@ -164,10 +174,22 @@ class FakeProcess extends Process {
         if (reply == null) {
             return; // 故意不回复：制造超时。
         }
-        write(stdoutWriter, reply.outputs);
-        write(stdoutWriter, new String[]{"HTM_" + token + "_" + id + "_" + nonce + "," + reply.exitCode});
+        if (reply.noTrailingNewline && reply.outputs.length > 0) {
+            writeRaw(stdoutWriter, reply.outputs[0] + "HTM_" + token + "_" + id + "_" + nonce + "," + reply.exitCode + "\n");
+        } else {
+            write(stdoutWriter, reply.outputs);
+            write(stdoutWriter, new String[]{"HTM_" + token + "_" + id + "_" + nonce + "," + reply.exitCode});
+        }
         write(stderrWriter, reply.errors);
         write(stderrWriter, new String[]{"HTM_" + token + "_" + id + "_" + nonce + "," + reply.exitCode});
+    }
+
+    private void writeRaw(PipedOutputStream out, String text) {
+        try {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        } catch (IOException ignored) {
+        }
     }
 
     private void write(PipedOutputStream out, String[] lines) {

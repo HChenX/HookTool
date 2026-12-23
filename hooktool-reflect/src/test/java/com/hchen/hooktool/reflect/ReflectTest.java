@@ -269,6 +269,24 @@ class ReflectTest {
         assertEquals(1, Reflect.removeAdditionalStaticField(Fixtures.Child.class, "s"));
     }
 
+    @Test
+    void additionalFieldsUseObjectIdentityAndSupportMutableKeys() {
+        java.util.List<String> first = new java.util.ArrayList<>();
+        java.util.List<String> second = new java.util.ArrayList<>();
+        assertEquals(first, second);
+
+        Reflect.setAdditionalInstanceField(first, "tag", "first-val");
+        Reflect.setAdditionalInstanceField(second, "tag", "second-val");
+        // 修改可变集合内容，hashCode() 变化后仍按身份精确命中。
+        first.add("mutated");
+        assertEquals("first-val", Reflect.getAdditionalInstanceField(first, "tag"));
+        assertEquals("second-val", Reflect.getAdditionalInstanceField(second, "tag"));
+
+        // 支持存储 null 值并正确返回前值。
+        assertEquals("first-val", Reflect.setAdditionalInstanceField(first, "tag", null));
+        assertNull(Reflect.getAdditionalInstanceField(first, "tag"));
+    }
+
     // ---------------------------- by class name -------------------------
 
     @Test

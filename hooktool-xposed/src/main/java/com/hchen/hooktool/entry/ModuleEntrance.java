@@ -40,6 +40,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import io.github.libxposed.api.XposedModule;
 
@@ -53,7 +54,8 @@ import io.github.libxposed.api.XposedModule;
 public abstract class ModuleEntrance extends XposedModule {
     private static final String TAG = "ModuleEntrance";
     private static final String STATE_PACKAGE_NAME = "module_entrance_package";
-    private volatile boolean mShouldSkipPackage = false;
+    private final Set<String> mSkippedPackages = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<String, ClassLoader> mPackageClassLoaders = new ConcurrentHashMap<>();
     private volatile String mProcessName = "";
     private volatile String mPackageName = "";
     private volatile HookHandle mHandle;
@@ -171,6 +173,20 @@ public abstract class ModuleEntrance extends XposedModule {
     public void handleHotReloaded(@NonNull HotReloadedParam param, @NonNull ClassLoader classLoader) {
     }
 
+    /**
+     * 按包名获取已加载包的 {@link ClassLoader}。
+     * <p>
+     * 在多包共享同一进程的场景下，可通过此方法按包名精确获取对应类加载器，
+     * 避免被后续加载的其他包覆盖默认类加载器。
+     *
+     * @param packageName 目标包名
+     * @return 对应包的类加载器，尚未加载或被跳过时返回 {@code null}
+     */
+    @Nullable
+    public final ClassLoader getPackageClassLoader(@NonNull String packageName) {
+        return mPackageClassLoaders.get(Objects.requireNonNull(packageName, "packageName must not be null"));
+    }
+
     // ------------------------- Inner -----------------------------
 
     /**
@@ -191,15 +207,20 @@ public abstract class ModuleEntrance extends XposedModule {
      */
     @Override
     public final void onPackageLoaded(@NonNull PackageLoadedParam param) {
-        mShouldSkipPackage = skipPackages().contains(param.getPackageName());
-        if (mShouldSkipPackage) {
+        String packageName = param.getPackageName();
+        if (skipPackages().contains(packageName)) {
+            mSkippedPackages.add(packageName);
             return;
         }
+        mSkippedPackages.remove(packageName);
 
-        mPackageName = param.getPackageName();
         ClassLoader defaultClassLoader = param.getDefaultClassLoader();
-        ModuleData.setClassLoader(defaultClassLoader);
-        ReflectEnv.setDefaultClassLoader(defaultClassLoader);
+        mPackageClassLoaders.put(packageName, defaultClassLoader);
+        if (param.isFirstPackage() || mPackageName.isEmpty() || packageName.equals(mPackageName)) {
+            mPackageName = packageName;
+            ModuleData.setClassLoader(defaultClassLoader);
+            ReflectEnv.setDefaultClassLoader(defaultClassLoader);
+        }
         handlePackageLoaded(param);
     }
 
@@ -208,13 +229,20 @@ public abstract class ModuleEntrance extends XposedModule {
      */
     @Override
     public final void onPackageReady(@NonNull PackageReadyParam param) {
-        if (mShouldSkipPackage) {
+        String packageName = param.getPackageName();
+        if (mSkippedPackages.contains(packageName)) {
             return;
         }
 
         ClassLoader classLoader = param.getClassLoader();
-        ModuleData.setClassLoader(classLoader);
-        ReflectEnv.setDefaultClassLoader(classLoader);
+        mPackageClassLoaders.put(packageName, classLoader);
+        if (param.isFirstPackage() || mPackageName.isEmpty() || packageName.equals(mPackageName)) {
+            if (mPackageName.isEmpty()) {
+                mPackageName = packageName;
+            }
+            ModuleData.setClassLoader(classLoader);
+            ReflectEnv.setDefaultClassLoader(classLoader);
+        }
 
         hookApplication(param);
         handlePackageReady(param);

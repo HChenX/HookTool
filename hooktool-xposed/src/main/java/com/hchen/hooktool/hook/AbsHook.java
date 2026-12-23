@@ -74,16 +74,16 @@ public abstract class AbsHook {
      */
     volatile WeakReference<Object> mThisObject;
 
-    private final ThreadLocal<StateStack> mStackLocal = new ThreadLocal<StateStack>() {
-        @Override
-        @NonNull
-        protected StateStack initialValue() {
-            return new StateStack();
-        }
-    };
+    /**
+     * 全进程共享的线程本地调用状态栈：无论注册多少个 {@link AbsHook} 实例，
+     * 每个线程仅占用一个 {@link ThreadLocal} 槽位，避免在长驻宿主进程（如 {@code system_server}）
+     * 的线程池中产生 {@code ThreadLocalMap} 膨胀。
+     */
+    private static final ThreadLocal<StateStack> sStackLocal = ThreadLocal.withInitial(StateStack::new);
     private final CopyOnWriteArrayList<XposedInterface.HookHandle> mHandles = new CopyOnWriteArrayList<>();
 
     private static class CallState {
+        AbsHook owner;
         XposedInterface.Chain originalChain;
         final InnerChain innerChain;
 
@@ -102,8 +102,21 @@ public abstract class AbsHook {
             this.innerChain = new InnerChain(this);
         }
 
-        void reset(@NonNull XposedInterface.Chain chain) {
+        void reset(@NonNull AbsHook owner, @NonNull XposedInterface.Chain chain) {
+            this.owner = owner;
             this.originalChain = chain;
+            this.args = null;
+            this.originalResult = null;
+            this.replaceResult = null;
+            this.throwable = null;
+            this.userData = null;
+            this.isArgsChanged = false;
+            this.isResultChanged = false;
+        }
+
+        void clear() {
+            this.owner = null;
+            this.originalChain = null;
             this.args = null;
             this.originalResult = null;
             this.replaceResult = null;
@@ -130,10 +143,13 @@ public abstract class AbsHook {
     }
 
     private static class StateStack {
-        private CallState[] states = new CallState[4];
+        private static final int INITIAL_CAPACITY = 4;
+        private static final int SHRINK_THRESHOLD = 16;
+
+        private CallState[] states = new CallState[INITIAL_CAPACITY];
         private int depth = -1;
 
-        void push(@NonNull XposedInterface.Chain chain) {
+        void push(@NonNull AbsHook owner, @NonNull XposedInterface.Chain chain) {
             int newDepth = depth + 1;
             if (newDepth >= states.length) {
                 states = Arrays.copyOf(states, states.length * 2);
@@ -141,28 +157,32 @@ public abstract class AbsHook {
             if (states[newDepth] == null) {
                 states[newDepth] = new CallState();
             }
-            states[newDepth].reset(chain);
+            states[newDepth].reset(owner, chain);
             depth = newDepth;
         }
 
-        void pop() {
+        void pop(@NonNull AbsHook owner) {
             if (depth >= 0 && depth < states.length) {
-                CallState state = states[depth];
-                state.originalChain = null;
-                state.args = null;
-                state.originalResult = null;
-                state.replaceResult = null;
-                state.throwable = null;
-                state.userData = null;
-                state.isArgsChanged = false;
-                state.isResultChanged = false;
+                states[depth].clear();
                 depth--;
+                // 深层递归结束后收缩过大的内部数组，避免长期占用线程堆内存。
+                if (depth < 0 && states.length > SHRINK_THRESHOLD) {
+                    states = new CallState[INITIAL_CAPACITY];
+                }
             }
         }
 
-        CallState current() {
+        @Nullable
+        CallState current(@NonNull AbsHook owner) {
             if (depth < 0 || depth >= states.length) return null;
-            return states[depth];
+            CallState top = states[depth];
+            if (top != null && top.owner == owner) return top;
+            // 兼容嵌套拦截时外层钩子被内层显式查询其调用帧的场景。
+            for (int i = depth - 1; i >= 0; i--) {
+                CallState state = states[i];
+                if (state != null && state.owner == owner) return state;
+            }
+            return null;
         }
     }
 
@@ -287,7 +307,7 @@ public abstract class AbsHook {
      */
     @NonNull
     private CallState getState() {
-        CallState state = mStackLocal.get().current();
+        CallState state = sStackLocal.get().current(this);
         if (state == null) {
             throw new IllegalStateException("Hook state has been lost or is not being called within the interception lifecycle.");
         }
@@ -511,14 +531,14 @@ public abstract class AbsHook {
                 mThisObject = new WeakReference<>(thisObject);
             }
         }
-        mStackLocal.get().push(chain);
+        sStackLocal.get().push(this, chain);
     }
 
     /**
      * 退出钩子拦截上下文，从当前线程的状态栈中弹出调用状态。
      */
     final void exit() {
-        mStackLocal.get().pop();
+        sStackLocal.get().pop(this);
     }
 
     /**
@@ -616,7 +636,7 @@ public abstract class AbsHook {
     @NonNull
     @Override
     public String toString() {
-        CallState state = mStackLocal.get().current();
+        CallState state = sStackLocal.get().current(this);
         return "AbsHook{" +
             "handles=" + mHandles +
             ", callState=" + (state != null ? state.toString() : "null") +

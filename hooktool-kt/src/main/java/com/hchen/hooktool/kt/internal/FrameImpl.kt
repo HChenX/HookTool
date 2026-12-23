@@ -33,13 +33,32 @@ import java.lang.reflect.Executable
  *
  * @author 焕晨HChen
  */
-internal class FrameImpl(
-    private val hook: DslHook,
-    override val stage: Stage,
-    private val chain: XposedInterface.Chain?,
-) : BeforeScope, ProceedScope, AfterScope, ThrowScope {
+internal class FrameImpl : BeforeScope, ProceedScope, AfterScope, ThrowScope {
 
+    private var hookRef: DslHook? = null
+    private var stageValue: Stage = Stage.BEFORE
+    private var chain: XposedInterface.Chain? = null
     private var recovered = false
+
+    internal fun bind(hook: DslHook, stage: Stage, chain: XposedInterface.Chain?) {
+        this.hookRef = hook
+        this.stageValue = stage
+        this.chain = chain
+        this.recovered = false
+    }
+
+    internal fun clear() {
+        this.hookRef = null
+        this.chain = null
+        this.recovered = false
+    }
+
+    override val stage: Stage
+        get() = stageValue
+
+    private val hook: DslHook
+        get() = hookRef
+            ?: error("Hook frame has already exited its callback scope.")
 
     /**
      * 是否调用过 [recoverWith]。

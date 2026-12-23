@@ -21,20 +21,24 @@ package com.hchen.hooktool.reflect;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import java.util.HashMap;
-import java.util.WeakHashMap;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 附加字段存储。
  * <p>
- * 用于在不修改类定义的前提下为对象附加额外字段；键按 {@code equals} 匹配，重写 equals 的对象（如 String、Uri）会被视为同一个目标；值若直接或间接引用键，该条目不会被回收，需要调用方自行调用 {@link #remove(Object, String)}。
+ * 用于在不修改类定义的前提下为对象附加额外字段；键按对象身份（{@code ==}）匹配，
+ * 不受宿主对象自定义或可变 {@code equals}/{@code hashCode} 的影响。
+ * 值若直接或间接引用键，该条目不会被回收，需要调用方自行调用 {@link #remove(Object, String)}。
  * <p>
- * 所有读写都在 {@code FIELDS} 的监视器下完成，保证线程安全；键被回收后由 {@link WeakHashMap} 自动清理。
+ * 底层采用无锁并发弱键映射，读写按目标对象并发隔离；键被回收后自动清理。
  *
  * @author 焕晨HChen
  */
 final class AdditionalFields {
-    private static final WeakHashMap<Object, HashMap<String, Object>> FIELDS = new WeakHashMap<>();
+    private static final Object NULL_SENTINEL = new Object();
+    private static final WeakIdentityMap<Object, ConcurrentHashMap<String, Object>> FIELDS =
+        new WeakIdentityMap<>();
 
     private AdditionalFields() {
     }
@@ -49,10 +53,11 @@ final class AdditionalFields {
      */
     @Nullable
     static Object set(@NonNull Object target, @NonNull String key, @Nullable Object value) {
-        synchronized (FIELDS) {
-            HashMap<String, Object> map = FIELDS.computeIfAbsent(target, k -> new HashMap<>());
-            return map.put(key, value);
-        }
+        Objects.requireNonNull(target, "target must not be null");
+        Objects.requireNonNull(key, "key must not be null");
+        ConcurrentHashMap<String, Object> map = FIELDS.computeIfAbsent(target, ConcurrentHashMap::new);
+        Object previous = map.put(key, value == null ? NULL_SENTINEL : value);
+        return unwrap(previous);
     }
 
     /**
@@ -64,11 +69,11 @@ final class AdditionalFields {
      */
     @Nullable
     static Object get(@NonNull Object target, @NonNull String key) {
-        synchronized (FIELDS) {
-            HashMap<String, Object> map = FIELDS.get(target);
-            if (map == null) return null;
-            return map.get(key);
-        }
+        Objects.requireNonNull(target, "target must not be null");
+        Objects.requireNonNull(key, "key must not be null");
+        ConcurrentHashMap<String, Object> map = FIELDS.get(target);
+        if (map == null) return null;
+        return unwrap(map.get(key));
     }
 
     /**
@@ -80,12 +85,19 @@ final class AdditionalFields {
      */
     @Nullable
     static Object remove(@NonNull Object target, @NonNull String key) {
-        synchronized (FIELDS) {
-            HashMap<String, Object> map = FIELDS.get(target);
-            if (map == null) return null;
-            Object removed = map.remove(key);
-            if (map.isEmpty()) FIELDS.remove(target);
-            return removed;
+        Objects.requireNonNull(target, "target must not be null");
+        Objects.requireNonNull(key, "key must not be null");
+        ConcurrentHashMap<String, Object> map = FIELDS.get(target);
+        if (map == null) return null;
+        Object removed = map.remove(key);
+        if (map.isEmpty()) {
+            FIELDS.remove(target, map);
         }
+        return unwrap(removed);
+    }
+
+    @Nullable
+    private static Object unwrap(@Nullable Object value) {
+        return value == NULL_SENTINEL ? null : value;
     }
 }

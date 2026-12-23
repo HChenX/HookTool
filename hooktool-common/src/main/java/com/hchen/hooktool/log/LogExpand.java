@@ -35,6 +35,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * @author 焕晨HChen
  */
 public final class LogExpand {
+    private static final int MAX_TAG_CACHE_SIZE = 2048;
     private static final Object CACHE_LOCK = new Object();
     private static volatile Set<String> sCachedPaths = Set.of();
     private static volatile Set<String> sCachedIgnores = Set.of();
@@ -100,7 +101,13 @@ public final class LogExpand {
             }
             for (String path : logExpandPaths) {
                 if (isPrefixMatch(className, path)) {
-                    return TAG_CACHE.computeIfAbsent(className, LogExpand::deriveTag);
+                    String cached = TAG_CACHE.get(className);
+                    if (cached != null) return cached;
+                    String derived = deriveTag(className);
+                    if (TAG_CACHE.size() < MAX_TAG_CACHE_SIZE) {
+                        TAG_CACHE.putIfAbsent(className, derived);
+                    }
+                    return derived;
                 }
             }
         }

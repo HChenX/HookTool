@@ -45,6 +45,31 @@ class MemberCacheTest {
         assertTrue(hasFrame(second, "secondCallSite"));
     }
 
+    @Test
+    void softSlotSurvivesMinorGcWithoutThrashing() {
+        MemberCache<Object> cache = new MemberCache<>();
+        AtomicInteger lookups = new AtomicInteger();
+
+        Object first = cache.get(String.class, "soft-key",
+            key -> {
+                lookups.incrementAndGet();
+                return MemberCache.Slot.of(new Object());
+            },
+            () -> new IllegalStateException("unexpected"));
+
+        System.gc();
+
+        Object second = cache.get(String.class, "soft-key",
+            key -> {
+                lookups.incrementAndGet();
+                return MemberCache.Slot.of(new Object());
+            },
+            () -> new IllegalStateException("unexpected"));
+
+        assertEquals(1, lookups.get());
+        assertTrue(first == second);
+    }
+
     private static String firstCallSite(MemberCache<String> cache, AtomicInteger lookups) {
         return cache.get(String.class, "absent",
             key -> {

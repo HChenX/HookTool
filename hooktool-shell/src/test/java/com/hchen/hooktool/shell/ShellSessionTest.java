@@ -300,4 +300,70 @@ class ShellSessionTest {
             normalSession.close();
         }
     }
+
+    @Test
+    void completesWhenOutputHasNoTrailingNewline() {
+        FakeProcess process = new FakeProcess(cmd -> FakeProcess.Reply.okWithoutTrailingNewline("no-newline"));
+        ShellSession session = new ShellSession(command -> process, 2_000, 3_000);
+        try {
+            session.init("sh");
+            ShellResult result = session.exec("printf no-newline");
+            ShellResult.Completed completed = assertInstanceOf(ShellResult.Completed.class, result);
+            assertArrayEquals(new String[]{"no-newline"}, completed.result().outputs());
+        } finally {
+            session.close();
+        }
+    }
+
+    @Test
+    void capsOutputLinesToPreventOom() {
+        String[] manyLines = new String[20];
+        for (int i = 0; i < manyLines.length; i++) {
+            manyLines[i] = "line-" + i;
+        }
+        FakeProcess process = new FakeProcess(cmd -> FakeProcess.Reply.ok(manyLines));
+        ShellSession session = new ShellSession(command -> process, 2_000, 3_000, 5);
+        try {
+            session.init("sh");
+            ShellResult result = session.exec("seq 1 20");
+            ShellResult.Completed completed = assertInstanceOf(ShellResult.Completed.class, result);
+            assertArrayEquals(new String[]{"line-0", "line-1", "line-2", "line-3", "line-4"},
+                completed.result().outputs());
+        } finally {
+            session.close();
+        }
+    }
+
+    @Test
+    void concurrentThreadsDoNotClobberBuilderCommands() throws Exception {
+        FakeProcess process = new FakeProcess(cmd -> FakeProcess.Reply.ok("echo:" + cmd));
+        ShellSession session = new ShellSession(command -> process, 3_000, 5_000);
+        try {
+            session.init("sh");
+            int threads = 8;
+            CountDownLatch start = new CountDownLatch(1);
+            List<CompletableFuture<String>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                final String cmd = "cmd-" + i;
+                CompletableFuture<String> future = new CompletableFuture<>();
+                futures.add(future);
+                new Thread(() -> {
+                    try {
+                        start.await();
+                        ShellResult res = session.cmd(cmd).exec();
+                        ShellResult.Completed c = (ShellResult.Completed) res;
+                        future.complete(c.result().outputs()[0]);
+                    } catch (Throwable t) {
+                        future.completeExceptionally(t);
+                    }
+                }).start();
+            }
+            start.countDown();
+            for (int i = 0; i < threads; i++) {
+                assertEquals("echo:cmd-" + i, futures.get(i).get(5, TimeUnit.SECONDS));
+            }
+        } finally {
+            session.close();
+        }
+    }
 }

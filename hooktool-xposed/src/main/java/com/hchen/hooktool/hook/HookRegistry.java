@@ -26,26 +26,30 @@ import androidx.annotation.Nullable;
 import com.hchen.hooktool.entry.ModuleEntrance;
 import com.hchen.hooktool.log.AndroidLog;
 
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 import io.github.libxposed.api.XposedModuleInterface;
 
 /**
- * 全局钩子注册表，以弱引用的方式存储所有 {@link AbsHook} 实例。
+ * 全局钩子注册表，以基于对象身份（{@code ==}）的弱引用方式存储所有 {@link AbsHook} 实例。
  *
  * @author 焕晨HChen
  */
 public final class HookRegistry {
     private static final String TAG = "HookRegistry";
-    private static final Set<AbsHook> sHooks =
-        Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final ConcurrentHashMap<IdentityKey, Boolean> sHooks = new ConcurrentHashMap<>();
+    private static final ReferenceQueue<AbsHook> sQueue = new ReferenceQueue<>();
     /**
      * {@code thisObject} 自动保存/恢复使用的键命名空间前缀，避免与用户自定义状态键碰撞。
      */
@@ -64,9 +68,17 @@ public final class HookRegistry {
      */
     @NonNull
     public static Set<AbsHook> getActiveHooks() {
-        synchronized (sHooks) {
-            return new HashSet<>(sHooks);
+        expungeStaleEntries();
+        Set<AbsHook> snapshot = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (IdentityKey key : sHooks.keySet()) {
+            AbsHook hook = key.referent();
+            if (hook != null) {
+                snapshot.add(hook);
+            } else {
+                sHooks.remove(key);
+            }
         }
+        return snapshot;
     }
 
     /**
@@ -75,8 +87,9 @@ public final class HookRegistry {
      * 仅移除注册信息，不影响钩子实例本身的存活状态。
      */
     public static void clear() {
-        synchronized (sHooks) {
-            sHooks.clear();
+        sHooks.clear();
+        while (sQueue.poll() != null) {
+            // drain queue
         }
     }
 
@@ -88,9 +101,16 @@ public final class HookRegistry {
      * @return 当前活跃钩子的数量
      */
     public static int getActiveCount() {
-        synchronized (sHooks) {
-            return sHooks.size();
+        expungeStaleEntries();
+        int count = 0;
+        for (IdentityKey key : sHooks.keySet()) {
+            if (key.referent() != null) {
+                count++;
+            } else {
+                sHooks.remove(key);
+            }
         }
+        return count;
     }
 
     /**
@@ -180,7 +200,9 @@ public final class HookRegistry {
      * @param hook 要注册的 {@link AbsHook} 实例
      */
     static void register(@NonNull AbsHook hook) {
-        sHooks.add(hook);
+        Objects.requireNonNull(hook, "hook must not be null");
+        expungeStaleEntries();
+        sHooks.put(new WeakHookKey(hook, sQueue), Boolean.TRUE);
     }
 
     /**
@@ -189,9 +211,9 @@ public final class HookRegistry {
      * @param hook 待移除的 Hook 实例
      */
     public static void unregister(@NonNull AbsHook hook) {
-        synchronized (sHooks) {
-            sHooks.remove(hook);
-        }
+        Objects.requireNonNull(hook, "hook must not be null");
+        expungeStaleEntries();
+        sHooks.remove(new ProbeKey(hook));
     }
 
     /**
@@ -202,8 +224,95 @@ public final class HookRegistry {
      * @return 当前活跃钩子实例的快照数组；若没有活跃钩子则返回长度为 0 的数组
      */
     static Object[] hookSnapshot() {
-        synchronized (sHooks) {
-            return sHooks.toArray();
+        expungeStaleEntries();
+        List<AbsHook> snapshot = new ArrayList<>();
+        for (IdentityKey key : sHooks.keySet()) {
+            AbsHook hook = key.referent();
+            if (hook != null) {
+                snapshot.add(hook);
+            } else {
+                sHooks.remove(key);
+            }
+        }
+        return snapshot.toArray();
+    }
+
+    private static void expungeStaleEntries() {
+        Reference<? extends AbsHook> ref;
+        while ((ref = sQueue.poll()) != null) {
+            sHooks.remove(ref);
+        }
+    }
+
+    private interface IdentityKey {
+        @Nullable
+        AbsHook referent();
+
+        int identityHash();
+    }
+
+    private static final class ProbeKey implements IdentityKey {
+        private final AbsHook mReferent;
+        private final int mHash;
+
+        ProbeKey(@NonNull AbsHook referent) {
+            mReferent = referent;
+            mHash = System.identityHashCode(referent);
+        }
+
+        @Override
+        public AbsHook referent() {
+            return mReferent;
+        }
+
+        @Override
+        public int identityHash() {
+            return mHash;
+        }
+
+        @Override
+        public int hashCode() {
+            return mHash;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) return true;
+            if (!(obj instanceof IdentityKey other)) return false;
+            return mHash == other.identityHash() && mReferent == other.referent();
+        }
+    }
+
+    private static final class WeakHookKey extends WeakReference<AbsHook> implements IdentityKey {
+        private final int mHash;
+
+        WeakHookKey(@NonNull AbsHook referent, @NonNull ReferenceQueue<AbsHook> queue) {
+            super(referent, queue);
+            mHash = System.identityHashCode(referent);
+        }
+
+        @Override
+        public AbsHook referent() {
+            return get();
+        }
+
+        @Override
+        public int identityHash() {
+            return mHash;
+        }
+
+        @Override
+        public int hashCode() {
+            return mHash;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) return true;
+            if (!(obj instanceof IdentityKey other)) return false;
+            if (mHash != other.identityHash()) return false;
+            AbsHook self = get();
+            return self != null && self == other.referent();
         }
     }
 }

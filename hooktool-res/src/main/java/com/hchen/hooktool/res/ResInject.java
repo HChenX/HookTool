@@ -40,6 +40,7 @@ import com.hchen.hooktool.reflect.Reflect;
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
@@ -48,6 +49,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.libxposed.api.XposedInterface;
@@ -59,14 +61,27 @@ import io.github.libxposed.api.XposedInterface;
  */
 public final class ResInject {
     private static final String TAG = "ResInjectTool";
+    private static final Object LIFECYCLE_LOCK = new Object();
+    private static final Object MISS_SENTINEL = new Object();
+    private static final int MAX_RES_ID_CACHE_SIZE = 4096;
+
     private static volatile ResourcesLoader sResourcesLoader = null;
     private static final ConcurrentHashMap<String, Pair<ReplacementType, Object>> sReplacements = new ConcurrentHashMap<>();
+    /**
+     * 基于 resId 的热路径查找缓存（含负缓存 {@link #MISS_SENTINEL}），避免未命中替换规则时
+     * 每次资源读取都触发 3 次 JNI 名称解析与字符串拼接；规则变更时自动清空。
+     */
+    private static final ConcurrentHashMap<Integer, Object> sResIdCache = new ConcurrentHashMap<>();
+    private static final CopyOnWriteArrayList<XposedInterface.HookHandle> sReplacementHandles = new CopyOnWriteArrayList<>();
     private static final AtomicBoolean sIsInjected = new AtomicBoolean(false);
     private static final AtomicBoolean sIsHooked = new AtomicBoolean(false);
 
     private static volatile int sStyleNumEntries;
     private static volatile int sStyleType;
     private static volatile int sStyleResourceId;
+    private static volatile Field sTypedArrayDataField;
+    private static volatile Field sTypedArrayResourcesField;
+    private static volatile Field sTypedArrayThemeField;
 
     /**
      * TypedArray 替换用 Invoker 缓存。
@@ -107,7 +122,11 @@ public final class ResInject {
             String methodName = null;
             try {
                 int rawIndex = (int) getArg(0);
-                int[] data = (int[]) Reflect.getObjectField(getThisObject(), "mData");
+                Object target = getThisObject();
+                Field dataField = sTypedArrayDataField;
+                int[] data = (int[]) (dataField != null
+                    ? Reflect.getObjectField(dataField, target)
+                    : Reflect.getObjectField(target, "mData"));
                 if (data == null) return;
                 // 越界校验：原始索引 * STYLE_NUM_ENTRIES 后，资源 ID 槽位必须仍在 mData 内。
                 if (!isValidTypedArrayIndex(rawIndex, sStyleNumEntries, sStyleResourceId, data.length)) return;
@@ -117,9 +136,15 @@ public final class ResInject {
                 int id = data[index + sStyleResourceId];
                 if (type != TypedValue.TYPE_NULL /* 数据非空 */ && id != 0 /* 储存的是资源 */) {
                     methodName = getExecutable().getName();
-                    Resources resources = (Resources) Reflect.getObjectField(getThisObject(), "mResources");
+                    Field resourcesField = sTypedArrayResourcesField;
+                    Resources resources = (Resources) (resourcesField != null
+                        ? Reflect.getObjectField(resourcesField, target)
+                        : Reflect.getObjectField(target, "mResources"));
                     if (resources == null) return;
-                    Resources.Theme theme = (Resources.Theme) Reflect.getObjectField(getThisObject(), "mTheme");
+                    Field themeField = sTypedArrayThemeField;
+                    Resources.Theme theme = (Resources.Theme) (themeField != null
+                        ? Reflect.getObjectField(themeField, target)
+                        : Reflect.getObjectField(target, "mTheme"));
 
                     Object value = getTypedArrayReplacement(resources, theme, id, methodName, getArgs());
                     if (value != null) {
@@ -164,10 +189,11 @@ public final class ResInject {
      * @throws IllegalStateException 创建 {@link ResourcesLoader} 或 {@link ParcelFileDescriptor} 失败时抛出；其余任意 {@link Throwable}（如 hook 失败）将原样上抛
      */
     public static void injectModuleRes() {
-        if (!sIsInjected.compareAndSet(false, true)) return;
+        if (sIsInjected.get()) return;
+        synchronized (LIFECYCLE_LOCK) {
+            if (sIsInjected.get()) return;
 
-        String sourceDir = Host.get().modulePath();
-        try {
+            String sourceDir = Host.get().modulePath();
             if (sResourcesLoader == null) {
                 try (ParcelFileDescriptor pfd = ParcelFileDescriptor.open(new File(sourceDir), ParcelFileDescriptor.MODE_READ_ONLY)) {
                     ResourcesProvider provider = ResourcesProvider.loadFromApk(pfd);
@@ -180,10 +206,7 @@ public final class ResInject {
             }
 
             hookResourcesKeyConstructor(Reflect.findClass("android.content.res.ResourcesKey"));
-        } catch (Throwable t) {
-            // 失败回滚标志，允许后续重试，避免注入永久失效。
-            sIsInjected.set(false);
-            throw t;
+            sIsInjected.set(true);
         }
     }
 
@@ -348,6 +371,7 @@ public final class ResInject {
     public static void setResReplacement(@NonNull String packageName, @NonNull String type, @NonNull String resName, int replacementResId) {
         applyHooks();
         sReplacements.put(packageName + ":" + type + "/" + resName, new Pair<>(ReplacementType.ID, replacementResId));
+        sResIdCache.clear();
     }
 
     /**
@@ -363,6 +387,7 @@ public final class ResInject {
     public static void setDensityReplacement(@NonNull String packageName, @NonNull String type, @NonNull String resName, float replacementResValue) {
         applyHooks();
         sReplacements.put(packageName + ":" + type + "/" + resName, new Pair<>(ReplacementType.DENSITY, replacementResValue));
+        sResIdCache.clear();
     }
 
     /**
@@ -379,91 +404,156 @@ public final class ResInject {
                                              @NonNull String resName, @Nullable Object replacementResValue) {
         applyHooks();
         sReplacements.put(packageName + ":" + type + "/" + resName, new Pair<>(ReplacementType.OBJECT, replacementResValue));
+        sResIdCache.clear();
+    }
+
+    /**
+     * 移除一条已注册的资源替换规则。
+     *
+     * @param packageName 目标应用包名（或通配符 {@code "*"}）
+     * @param type        资源类型
+     * @param resName     资源名称
+     * @return 存在并成功移除时返回 {@code true}
+     */
+    public static boolean removeReplacement(@NonNull String packageName, @NonNull String type, @NonNull String resName) {
+        boolean removed = sReplacements.remove(packageName + ":" + type + "/" + resName) != null;
+        if (removed) {
+            sResIdCache.clear();
+        }
+        return removed;
+    }
+
+    /**
+     * 清空全部已注册的资源替换规则与热路径缓存。
+     */
+    public static void clearReplacements() {
+        sReplacements.clear();
+        sResIdCache.clear();
+    }
+
+    /**
+     * 卸载已安装的资源替换 Hook 并清空规则与缓存；之后再次注册规则时会重新安装。
+     */
+    public static void unhook() {
+        synchronized (LIFECYCLE_LOCK) {
+            clearReplacements();
+            unhookHandles(sReplacementHandles);
+            sReplacementHandles.clear();
+            sTypedArrayInvokers.clear();
+            sResourceInvokers.clear();
+            sIsHooked.set(false);
+        }
     }
 
     /**
      * 对 {@link Resources} 和 {@link TypedArray} 的各类资源获取方法进行 hook，使其支持运行时替换。
      * <p>
-     * 仅首次调用生效，未先注入模块资源时会直接抛出异常。
+     * 仅首次调用生效，未先注入模块资源时会直接抛出异常；中途任一 Hook 安装失败会回滚已安装句柄。
      *
      * @throws IllegalStateException 未先调用 {@link #injectModuleRes()} 或读取 {@link TypedArray} 内部常量失败时抛出
      */
     private static void applyHooks() {
-        if (!sIsHooked.compareAndSet(false, true)) return;
-        if (!sIsInjected.get()) {
-            sIsHooked.set(false);
-            throw new IllegalStateException("Should inject module res first.");
-        }
-        try {
-            // 先解析 TypedArray 内部常量，失败时尚未注册任何 hook。
-            sStyleNumEntries = (int) Reflect.getStaticObjectField(TypedArray.class, "STYLE_NUM_ENTRIES");
-            sStyleType = (int) Reflect.getStaticObjectField(TypedArray.class, "STYLE_TYPE");
-            sStyleResourceId = (int) Reflect.getStaticObjectField(TypedArray.class, "STYLE_RESOURCE_ID");
-            if (sStyleNumEntries <= 0) {
-                throw new IllegalStateException("Failed to read STYLE_NUM_ENTRIES from TypedArray.");
+        if (sIsHooked.get()) return;
+        synchronized (LIFECYCLE_LOCK) {
+            if (sIsHooked.get()) return;
+            if (!sIsInjected.get()) {
+                throw new IllegalStateException("Should inject module res first.");
             }
+            List<XposedInterface.HookHandle> installed = new ArrayList<>();
+            try {
+                // 先解析 TypedArray 内部常量与字段，失败时尚未注册任何 hook。
+                sStyleNumEntries = (int) Reflect.getStaticObjectField(TypedArray.class, "STYLE_NUM_ENTRIES");
+                sStyleType = (int) Reflect.getStaticObjectField(TypedArray.class, "STYLE_TYPE");
+                sStyleResourceId = (int) Reflect.getStaticObjectField(TypedArray.class, "STYLE_RESOURCE_ID");
+                if (sStyleNumEntries <= 0) {
+                    throw new IllegalStateException("Failed to read STYLE_NUM_ENTRIES from TypedArray.");
+                }
+                sTypedArrayDataField = Reflect.findFieldIfExists(TypedArray.class, "mData");
+                sTypedArrayResourcesField = Reflect.findFieldIfExists(TypedArray.class, "mResources");
+                sTypedArrayThemeField = Reflect.findFieldIfExists(TypedArray.class, "mTheme");
 
-            registerResHooks();
-            registerTypedArrayHooks();
-        } catch (Throwable t) {
-            // 失败回滚标志，允许调用方重试，而非永久静默失效。
-            sIsHooked.set(false);
-            throw t;
+                registerResHooks(installed);
+                registerTypedArrayHooks(installed);
+                sReplacementHandles.addAll(installed);
+                sIsHooked.set(true);
+            } catch (Throwable t) {
+                unhookHandles(installed);
+                throw t;
+            }
         }
     }
 
-    private static void registerResHooks() {
-        Hook.hookMethod(Resources.class, "loadXmlResourceParser", int.class, String.class, sHookResBefore); // XmlResourceParser
-        Hook.hookMethod(Resources.class, "getDimension", int.class, sHookResBefore); // float
-        Hook.hookMethod(Resources.class, "getDimensionPixelOffset", int.class, sHookResBefore); // int
-        Hook.hookMethod(Resources.class, "getDimensionPixelSize", int.class, sHookResBefore); // int
-        Hook.hookMethod(Resources.class, "getBoolean", int.class, sHookResBefore); // boolean
-        Hook.hookMethod(Resources.class, "getInteger", int.class, sHookResBefore); // int
-        Hook.hookMethod(Resources.class, "getFloat", int.class, sHookResBefore); // float
-        Hook.hookMethod(Resources.class, "getText", int.class, sHookResBefore); // CharSequence
-        Hook.hookMethod(Resources.class, "getText", int.class, CharSequence.class, sHookResBefore); // CharSequence
-        Hook.hookMethod(Resources.class, "getQuantityText", int.class, int.class, sHookResBefore); // CharSequence
-        Hook.hookMethod(Resources.class, "getIntArray", int.class, sHookResBefore); // int[]
-        Hook.hookMethod(Resources.class, "getStringArray", int.class, sHookResBefore); // String[]
-        Hook.hookMethod(Resources.class, "getTextArray", int.class, sHookResBefore); // CharSequence[]
-        Hook.hookMethod(Resources.class, "getFont", int.class, sHookResBefore); // Typeface
-        Hook.hookMethod(Resources.class, "getMovie", int.class, sHookResBefore); // Movie
-        Hook.hookMethod(Resources.class, "getColor", int.class, Resources.Theme.class, sHookResBefore); // int
-        Hook.hookMethod(Resources.class, "getColorStateList", int.class, Resources.Theme.class, sHookResBefore); // ColorStateList
-        Hook.hookMethod(Resources.class, "getFraction", int.class, int.class, int.class, sHookResBefore); // float
-        Hook.hookMethod(Resources.class, "getDrawableForDensity", int.class, int.class, Resources.Theme.class, sHookResBefore); // Drawable
+    private static void unhookHandles(@NonNull List<XposedInterface.HookHandle> handles) {
+        for (XposedInterface.HookHandle handle : handles) {
+            try {
+                handle.unhook();
+            } catch (Throwable e) {
+                AndroidLog.logW(TAG, "Failed to unhook a resource hook handle.", e);
+            }
+        }
     }
 
-    private static void registerTypedArrayHooks() {
-        Hook.hookMethod(TypedArray.class, "getColor", int.class, int.class, sHookTypedBefore); // int
-        Hook.hookMethod(TypedArray.class, "getColorStateList", int.class, sHookTypedBefore); // ColorStateList
-        Hook.hookMethod(TypedArray.class, "getBoolean", int.class, boolean.class, sHookTypedBefore); // boolean
-        Hook.hookMethod(TypedArray.class, "getFloat", int.class, float.class, sHookTypedBefore); // float
-        Hook.hookMethod(TypedArray.class, "getInt", int.class, int.class, sHookTypedBefore); // int
-        Hook.hookMethod(TypedArray.class, "getInteger", int.class, int.class, sHookTypedBefore); // int
-        Hook.hookMethod(TypedArray.class, "getString", int.class, sHookTypedBefore); // String
-        Hook.hookMethod(TypedArray.class, "getText", int.class, sHookTypedBefore); // CharSequence
-        Hook.hookMethod(TypedArray.class, "getFont", int.class, sHookTypedBefore); // Typeface
-        Hook.hookMethod(TypedArray.class, "getDimension", int.class, float.class, sHookTypedBefore); // float
-        Hook.hookMethod(TypedArray.class, "getDimensionPixelOffset", int.class, int.class, sHookTypedBefore); // int
-        Hook.hookMethod(TypedArray.class, "getDimensionPixelSize", int.class, int.class, sHookTypedBefore); // int
-        Hook.hookMethod(TypedArray.class, "getLayoutDimension", int.class, int.class, sHookTypedBefore); // int
-        Hook.hookMethod(TypedArray.class, "getLayoutDimension", int.class, String.class, sHookTypedBefore); // int
-        Hook.hookMethod(TypedArray.class, "getDrawableForDensity", int.class, int.class, sHookTypedBefore); // Drawable
-        Hook.hookMethod(TypedArray.class, "getFraction", int.class, int.class, int.class, float.class, sHookTypedBefore); // float
+    private static void registerResHooks(@NonNull List<XposedInterface.HookHandle> installed) {
+        installed.add(Hook.hookMethod(Resources.class, "loadXmlResourceParser", int.class, String.class, sHookResBefore)); // XmlResourceParser
+        installed.add(Hook.hookMethod(Resources.class, "getDimension", int.class, sHookResBefore)); // float
+        installed.add(Hook.hookMethod(Resources.class, "getDimensionPixelOffset", int.class, sHookResBefore)); // int
+        installed.add(Hook.hookMethod(Resources.class, "getDimensionPixelSize", int.class, sHookResBefore)); // int
+        installed.add(Hook.hookMethod(Resources.class, "getBoolean", int.class, sHookResBefore)); // boolean
+        installed.add(Hook.hookMethod(Resources.class, "getInteger", int.class, sHookResBefore)); // int
+        installed.add(Hook.hookMethod(Resources.class, "getFloat", int.class, sHookResBefore)); // float
+        installed.add(Hook.hookMethod(Resources.class, "getText", int.class, sHookResBefore)); // CharSequence
+        installed.add(Hook.hookMethod(Resources.class, "getText", int.class, CharSequence.class, sHookResBefore)); // CharSequence
+        installed.add(Hook.hookMethod(Resources.class, "getQuantityText", int.class, int.class, sHookResBefore)); // CharSequence
+        installed.add(Hook.hookMethod(Resources.class, "getIntArray", int.class, sHookResBefore)); // int[]
+        installed.add(Hook.hookMethod(Resources.class, "getStringArray", int.class, sHookResBefore)); // String[]
+        installed.add(Hook.hookMethod(Resources.class, "getTextArray", int.class, sHookResBefore)); // CharSequence[]
+        installed.add(Hook.hookMethod(Resources.class, "getFont", int.class, sHookResBefore)); // Typeface
+        Method getMovie = Reflect.findMethodExactIfExists(Resources.class, "getMovie", int.class);
+        if (getMovie != null) {
+            installed.add(Hook.hook(getMovie, sHookResBefore)); // Movie (deprecated, optional)
+        }
+        installed.add(Hook.hookMethod(Resources.class, "getColor", int.class, Resources.Theme.class, sHookResBefore)); // int
+        installed.add(Hook.hookMethod(Resources.class, "getColorStateList", int.class, Resources.Theme.class, sHookResBefore)); // ColorStateList
+        installed.add(Hook.hookMethod(Resources.class, "getFraction", int.class, int.class, int.class, sHookResBefore)); // float
+        installed.add(Hook.hookMethod(Resources.class, "getDrawableForDensity", int.class, int.class, Resources.Theme.class, sHookResBefore)); // Drawable
+    }
+
+    private static void registerTypedArrayHooks(@NonNull List<XposedInterface.HookHandle> installed) {
+        installed.add(Hook.hookMethod(TypedArray.class, "getColor", int.class, int.class, sHookTypedBefore)); // int
+        installed.add(Hook.hookMethod(TypedArray.class, "getColorStateList", int.class, sHookTypedBefore)); // ColorStateList
+        installed.add(Hook.hookMethod(TypedArray.class, "getBoolean", int.class, boolean.class, sHookTypedBefore)); // boolean
+        installed.add(Hook.hookMethod(TypedArray.class, "getFloat", int.class, float.class, sHookTypedBefore)); // float
+        installed.add(Hook.hookMethod(TypedArray.class, "getInt", int.class, int.class, sHookTypedBefore)); // int
+        installed.add(Hook.hookMethod(TypedArray.class, "getInteger", int.class, int.class, sHookTypedBefore)); // int
+        installed.add(Hook.hookMethod(TypedArray.class, "getString", int.class, sHookTypedBefore)); // String
+        installed.add(Hook.hookMethod(TypedArray.class, "getText", int.class, sHookTypedBefore)); // CharSequence
+        installed.add(Hook.hookMethod(TypedArray.class, "getFont", int.class, sHookTypedBefore)); // Typeface
+        installed.add(Hook.hookMethod(TypedArray.class, "getDimension", int.class, float.class, sHookTypedBefore)); // float
+        installed.add(Hook.hookMethod(TypedArray.class, "getDimensionPixelOffset", int.class, int.class, sHookTypedBefore)); // int
+        installed.add(Hook.hookMethod(TypedArray.class, "getDimensionPixelSize", int.class, int.class, sHookTypedBefore)); // int
+        installed.add(Hook.hookMethod(TypedArray.class, "getLayoutDimension", int.class, int.class, sHookTypedBefore)); // int
+        installed.add(Hook.hookMethod(TypedArray.class, "getLayoutDimension", int.class, String.class, sHookTypedBefore)); // int
+        installed.add(Hook.hookMethod(TypedArray.class, "getDrawableForDensity", int.class, int.class, sHookTypedBefore)); // Drawable
+        installed.add(Hook.hookMethod(TypedArray.class, "getFraction", int.class, int.class, int.class, float.class, sHookTypedBefore)); // float
     }
 
     /**
      * 在已注册的替换规则中查找与指定资源 ID 匹配的规则。
      * <p>
-     * 精确匹配未命中时会回退到通配包名（{@code "*"}）规则。
+     * 优先走 {@code resId} 热路径缓存（含负缓存），未命中时再调用 {@link Resources} 解析名称并写入缓存。
      *
      * @param res   {@link Resources} 实例
      * @param resId 资源 ID
      * @return 匹配到的替换规则（类型 + 值），未找到返回 {@code null}
      */
+    @SuppressWarnings("unchecked")
     @Nullable
     private static Pair<ReplacementType, Object> findReplacement(@NonNull Resources res, int resId) {
+        Object cached = sResIdCache.get(resId);
+        if (cached != null) {
+            return cached == MISS_SENTINEL ? null : (Pair<ReplacementType, Object>) cached;
+        }
+
         String packageName = null;
         String resType = null;
         String resName = null;
@@ -476,8 +566,13 @@ public final class ResInject {
             AndroidLog.logD(TAG, "Failed to resolve resource name for id: " + resId + ".", e);
         }
 
-        if (packageName == null || resType == null || resName == null) return null;
-        return findReplacement(sReplacements, packageName, resType, resName);
+        Pair<ReplacementType, Object> found = (packageName == null || resType == null || resName == null)
+            ? null
+            : findReplacement(sReplacements, packageName, resType, resName);
+        if (sResIdCache.size() < MAX_RES_ID_CACHE_SIZE) {
+            sResIdCache.put(resId, found != null ? found : MISS_SENTINEL);
+        }
+        return found;
     }
 
     /**

@@ -20,7 +20,6 @@ package com.hchen.hooktool.reflect;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -46,9 +45,9 @@ final class ClassCache {
         PRIMITIVES.put("void", void.class);
     }
 
-    /** 以类加载器为弱键的二级缓存：loader -> (className -> 缓存项)。 */
-    private static final Map<ClassLoader, ConcurrentHashMap<String, MemberCache.Slot<Class<?>>>> CACHE =
-        new WeakHashMap<>();
+    /** 以类加载器为弱键的无锁并发二级缓存：loader -> (className -> 缓存项)。 */
+    private static final WeakIdentityMap<ClassLoader, ConcurrentHashMap<String, MemberCache.Slot<Class<?>>>> CACHE =
+        new WeakIdentityMap<>();
 
     /** bootstrap 类（getClassLoader() == null）没有类加载器键，按类名全局缓存。 */
     private static final ConcurrentHashMap<String, MemberCache.Slot<Class<?>>> BOOTSTRAP =
@@ -77,9 +76,9 @@ final class ClassCache {
         Class<?> clazz = doFindClass(className, loader);
         if (clazz.getClassLoader() == null) {
             // bootstrap 类与加载器无关，统一放在全局缓存里。
-            BOOTSTRAP.put(className, MemberCache.Slot.of(clazz));
+            BOOTSTRAP.put(className, MemberCache.Slot.ofWeak(clazz));
         } else {
-            cache.put(className, MemberCache.Slot.of(clazz));
+            cache.put(className, MemberCache.Slot.ofWeak(clazz));
         }
         return clazz;
     }
@@ -100,9 +99,7 @@ final class ClassCache {
     }
 
     private static ConcurrentHashMap<String, MemberCache.Slot<Class<?>>> mapFor(ClassLoader loader) {
-        synchronized (CACHE) {
-            return CACHE.computeIfAbsent(loader, key -> new ConcurrentHashMap<>());
-        }
+        return CACHE.computeIfAbsent(loader, ConcurrentHashMap::new);
     }
 
     private static Class<?> getCached(ConcurrentHashMap<String, MemberCache.Slot<Class<?>>> cache,
@@ -118,12 +115,8 @@ final class ClassCache {
      */
     static int size() {
         int size = BOOTSTRAP.size();
-        synchronized (CACHE) {
-            // 先触发 WeakHashMap 清理已被回收的弱键条目。
-            CACHE.size();
-            for (ConcurrentHashMap<String, MemberCache.Slot<Class<?>>> map : CACHE.values()) {
-                size += map.size();
-            }
+        for (ConcurrentHashMap<String, MemberCache.Slot<Class<?>>> map : CACHE.liveValues()) {
+            size += map.size();
         }
         return size;
     }
@@ -133,9 +126,7 @@ final class ClassCache {
      */
     static void clear() {
         BOOTSTRAP.clear();
-        synchronized (CACHE) {
-            CACHE.clear();
-        }
+        CACHE.clear();
     }
 
     private static Class<?> doFindClass(String className, ClassLoader classLoader) {

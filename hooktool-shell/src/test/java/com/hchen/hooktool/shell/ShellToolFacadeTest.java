@@ -126,6 +126,21 @@ class ShellToolFacadeTest {
         assertEquals(2, started.size());
     }
 
+    @Test
+    void rootAndNormalHandlesDoNotInterfereAcrossThreads() {
+        FakeProcess rootProcess = new FakeProcess(cmd -> FakeProcess.Reply.ok("root:" + cmd));
+        FakeProcess normalProcess = new FakeProcess(cmd -> FakeProcess.Reply.ok("normal:" + cmd));
+        ShellTool.setProcessFactoryForTest(command ->
+            "su".equals(command) ? rootProcess : normalProcess);
+
+        ShellTool rootHandle = ShellTool.obtain(true);
+        ShellTool normalHandle = ShellTool.obtain(false);
+
+        // 获取 normalHandle 后，先前拿到的 rootHandle 依然绑定 Root 会话。
+        assertArrayEquals(new String[]{"root:whoami"}, outputs(rootHandle.exec("whoami")));
+        assertArrayEquals(new String[]{"normal:whoami"}, outputs(normalHandle.exec("whoami")));
+    }
+
     private static String[] outputs(ShellResult result) {
         ShellResult.Completed completed = assertInstanceOf(ShellResult.Completed.class, result);
         return completed.result().outputs();

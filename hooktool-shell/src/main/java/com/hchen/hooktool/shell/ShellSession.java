@@ -65,6 +65,10 @@ public final class ShellSession {
      * 命令级兜底超时（毫秒）：超过该时长仍未收敛的命令将以失败完成，防止命令句柄泄漏。
      */
     private static final long DEFAULT_COMMAND_TIMEOUT_MS = 15_000;
+    /**
+     * 单条命令单个输出流（stdout / stderr）允许缓存的最大行数，防止超大输出引发宿主 OOM。
+     */
+    private static final int DEFAULT_MAX_OUTPUT_LINES = 10_000;
 
     /**
      * 全局自增命令 ID，跨会话重建持续递增，永不复用。
@@ -80,16 +84,19 @@ public final class ShellSession {
     private final ProcessFactory processFactory;
     private final long execTimeoutMs;
     private final long commandTimeoutMs;
+    private final int maxOutputLines;
 
     private final Object writeLock = new Object();
     private final AtomicBoolean brokenReported = new AtomicBoolean();
-    private final List<String> splicingCommands = new ArrayList<>();
+    /**
+     * 线程隔离的链式命令构建槽：兼容 {@code cmd(...).exec()} 链式风格的同时，
+     * 避免多线程并发调用时互相覆盖待执行命令或拼接状态。
+     */
+    private final ThreadLocal<PendingBuilder> pendingBuilder = new ThreadLocal<>();
 
     private volatile IExecListener execListener;
     private volatile ICommandListener commandListener;
 
-    private volatile boolean splicingMode = false;
-    private String command = null;
     private volatile Process process = null;
     private volatile DataOutputStream os = null;
     private volatile StreamThread streamThread = null;
@@ -98,16 +105,25 @@ public final class ShellSession {
     private volatile int generation = 0;
 
     public ShellSession(@NonNull ProcessFactory processFactory) {
-        this(processFactory, DEFAULT_EXEC_TIMEOUT_MS, DEFAULT_COMMAND_TIMEOUT_MS);
+        this(processFactory, DEFAULT_EXEC_TIMEOUT_MS, DEFAULT_COMMAND_TIMEOUT_MS, DEFAULT_MAX_OUTPUT_LINES);
     }
 
     /**
      * 包级超时注入入口，供纯 JVM 单元测试缩短等待时间。
      */
     ShellSession(@NonNull ProcessFactory processFactory, long execTimeoutMs, long commandTimeoutMs) {
+        this(processFactory, execTimeoutMs, commandTimeoutMs, DEFAULT_MAX_OUTPUT_LINES);
+    }
+
+    /**
+     * 包级超时与输出行数上限注入入口，供纯 JVM 单元测试验证有界缓冲。
+     */
+    ShellSession(@NonNull ProcessFactory processFactory, long execTimeoutMs,
+                 long commandTimeoutMs, int maxOutputLines) {
         this.processFactory = Objects.requireNonNull(processFactory, "processFactory");
         this.execTimeoutMs = execTimeoutMs;
         this.commandTimeoutMs = commandTimeoutMs;
+        this.maxOutputLines = Math.max(1, maxOutputLines);
     }
 
     /**
@@ -149,9 +165,7 @@ public final class ShellSession {
 
             closing = false;
             brokenReported.set(false);
-            command = null;
-            splicingMode = false;
-            splicingCommands.clear();
+            pendingBuilder.remove();
 
             Process newProcess = null;
             try {
@@ -207,26 +221,28 @@ public final class ShellSession {
     }
 
     @NonNull
-    public synchronized ShellSession enableSplicingMode() {
-        this.splicingMode = true;
+    public ShellSession enableSplicingMode() {
+        getOrCreateBuilder().splicingMode = true;
         return this;
     }
 
     /**
-     * 添加一条待执行的 Shell 命令。
+     * 添加一条待执行的 Shell 命令（当前线程隔离）。
      *
      * @return 当前会话，支持链式调用
      * @throws IllegalStateException Shell 流已失效时抛出
      */
     @NonNull
-    public synchronized ShellSession cmd(@NonNull String cmd) {
+    public ShellSession cmd(@NonNull String cmd) {
+        Objects.requireNonNull(cmd, "cmd");
         if (!isActive()) {
             throw new IllegalStateException("Shell stream is dead.");
         }
-        if (splicingMode) {
-            splicingCommands.add(cmd);
+        PendingBuilder builder = getOrCreateBuilder();
+        if (builder.splicingMode) {
+            builder.splicingCommands.add(cmd);
         } else {
-            command = cmd;
+            builder.command = cmd;
         }
         return this;
     }
@@ -236,25 +252,18 @@ public final class ShellSession {
      */
     @NonNull
     public ShellResult exec() {
-        String pendingCommand;
-        synchronized (this) {
-            pendingCommand = command;
-        }
-        CompletableFuture<ShellResult> future = submitCommand(null);
-        try {
-            // 预飞行失败（未添加命令/被拦截）的 future 已处于完成态，get 立即返回。
-            return future.get(execTimeoutMs, TimeUnit.MILLISECONDS);
-        } catch (TimeoutException e) {
-            AndroidLog.logW(TAG, "Shell exec timed out for command: " + pendingCommand + ".", e);
-            return new ShellResult.Failed(ShellFailureReason.TIMEOUT);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            AndroidLog.logW(TAG, "Shell exec interrupted while waiting for result.", e);
-            return new ShellResult.Failed(ShellFailureReason.INTERRUPTED);
-        } catch (ExecutionException e) {
-            AndroidLog.logE(TAG, "Shell exec failed for command: " + pendingCommand + ".", e);
-            return new ShellResult.Failed(ShellFailureReason.IO_ERROR);
-        }
+        return execCommand(consumePendingCommand());
+    }
+
+    /**
+     * 同步执行指定命令（无共享构建状态，推荐在多线程环境下直接使用）。
+     *
+     * @param cmd 待执行的 Shell 命令
+     * @return 命令执行结果
+     */
+    @NonNull
+    public ShellResult exec(@NonNull String cmd) {
+        return execCommand(Objects.requireNonNull(cmd, "cmd"));
     }
 
     /**
@@ -262,7 +271,7 @@ public final class ShellSession {
      */
     @NonNull
     public CompletableFuture<ShellResult> async() {
-        return submitCommand(null);
+        return submitCommand(consumePendingCommand(), null);
     }
 
     /**
@@ -270,25 +279,63 @@ public final class ShellSession {
      */
     @NonNull
     public CompletableFuture<ShellResult> async(@Nullable IExecListener execListener) {
-        return submitCommand(execListener);
+        return submitCommand(consumePendingCommand(), execListener);
     }
 
     /**
-     * 统一提交命令入口：将当前待执行命令（或拼接结果）写入 Shell 流并返回结果句柄。
+     * 异步执行指定命令（无共享构建状态，推荐在多线程环境下直接使用）。
      *
+     * @param cmd 待执行的 Shell 命令
+     * @return 命令结果句柄
+     */
+    @NonNull
+    public CompletableFuture<ShellResult> async(@NonNull String cmd) {
+        return submitCommand(Objects.requireNonNull(cmd, "cmd"), null);
+    }
+
+    /**
+     * 异步执行指定命令，并向本次监听器回调结果。
+     *
+     * @param cmd          待执行的 Shell 命令
+     * @param execListener 本次命令专属监听器，可为 {@code null}
+     * @return 命令结果句柄
+     */
+    @NonNull
+    public CompletableFuture<ShellResult> async(@NonNull String cmd, @Nullable IExecListener execListener) {
+        return submitCommand(Objects.requireNonNull(cmd, "cmd"), execListener);
+    }
+
+    @NonNull
+    private ShellResult execCommand(@Nullable String cmd) {
+        CompletableFuture<ShellResult> future = submitCommand(cmd, null);
+        try {
+            // 预飞行失败（未添加命令/被拦截）的 future 已处于完成态，get 立即返回。
+            return future.get(execTimeoutMs, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            AndroidLog.logW(TAG, "Shell exec timed out for command: " + cmd + ".", e);
+            return new ShellResult.Failed(ShellFailureReason.TIMEOUT);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            AndroidLog.logW(TAG, "Shell exec interrupted while waiting for result.", e);
+            return new ShellResult.Failed(ShellFailureReason.INTERRUPTED);
+        } catch (ExecutionException e) {
+            AndroidLog.logE(TAG, "Shell exec failed for command: " + cmd + ".", e);
+            return new ShellResult.Failed(ShellFailureReason.IO_ERROR);
+        }
+    }
+
+    /**
+     * 统一提交命令入口：将指定命令写入 Shell 流并返回结果句柄。
+     *
+     * @param cmd            待执行命令，可为 {@code null}（表示未配置）
      * @param perCmdListener 本次命令专属监听器，可为 {@code null}
      * @return 命令结果句柄；无待执行命令、被拦截或 Shell 流已失效时返回已完成的失败结果
      */
     @NonNull
-    private CompletableFuture<ShellResult> submitCommand(@Nullable IExecListener perCmdListener) {
-        final String cmd;
-        synchronized (this) {
-            if (!isActive()) {
-                return CompletableFuture.completedFuture(new ShellResult.Failed(ShellFailureReason.IO_ERROR));
-            }
-            splicingCommandIfNeeded();
-            cmd = command;
-            command = null;
+    private CompletableFuture<ShellResult> submitCommand(@Nullable String cmd,
+                                                         @Nullable IExecListener perCmdListener) {
+        if (!isActive()) {
+            return CompletableFuture.completedFuture(new ShellResult.Failed(ShellFailureReason.IO_ERROR));
         }
 
         if (cmd == null) {
@@ -347,21 +394,41 @@ public final class ShellSession {
         return pc.future;
     }
 
-    private void splicingCommandIfNeeded() {
-        if (!splicingMode) {
-            return;
+    @NonNull
+    private PendingBuilder getOrCreateBuilder() {
+        PendingBuilder builder = pendingBuilder.get();
+        if (builder == null) {
+            builder = new PendingBuilder();
+            pendingBuilder.set(builder);
         }
-        StringBuilder builder = new StringBuilder();
-        for (int i = 0; i < splicingCommands.size(); i++) {
+        return builder;
+    }
+
+    @Nullable
+    private String consumePendingCommand() {
+        PendingBuilder builder = pendingBuilder.get();
+        if (builder == null) return null;
+        pendingBuilder.remove();
+        if (!builder.splicingMode) {
+            return builder.command;
+        }
+        if (builder.splicingCommands.isEmpty()) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < builder.splicingCommands.size(); i++) {
             if (i > 0) {
-                builder.append('\n');
+                sb.append('\n');
             }
-            builder.append(splicingCommands.get(i));
+            sb.append(builder.splicingCommands.get(i));
         }
-        splicingMode = false;
-        splicingCommands.clear();
-        // builder.isEmpty() 依赖 API 35 的 CharSequence.isEmpty()，minSdk 30 下不可用。
-        command = builder.length() == 0 ? null : builder.toString();
+        return sb.length() == 0 ? null : sb.toString();
+    }
+
+    private static final class PendingBuilder {
+        boolean splicingMode;
+        String command;
+        final List<String> splicingCommands = new ArrayList<>();
     }
 
     /**
@@ -434,9 +501,7 @@ public final class ShellSession {
             closing = true;
             process = null;
             os = null;
-            command = null;
-            splicingMode = false;
-            splicingCommands.clear();
+            pendingBuilder.remove();
             streamThread = null;
         }
 
@@ -594,12 +659,12 @@ public final class ShellSession {
 
         private void readStdout() {
             List<String> buffer = new ArrayList<>();
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(input))) {
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = br.readLine()) != null) {
                     if (handleLine(line, false, buffer)) {
                         buffer = new ArrayList<>();
-                    } else {
+                    } else if (buffer.size() < maxOutputLines) {
                         buffer.add(line);
                     }
                 }
@@ -613,12 +678,12 @@ public final class ShellSession {
 
         private void readStderr() {
             List<String> buffer = new ArrayList<>();
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(error))) {
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(error, StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = br.readLine()) != null) {
                     if (handleLine(line, true, buffer)) {
                         buffer = new ArrayList<>();
-                    } else {
+                    } else if (buffer.size() < maxOutputLines) {
                         buffer.add(line);
                     }
                 }
@@ -632,6 +697,9 @@ public final class ShellSession {
 
         /**
          * 处理一行输出：解析结束标记行并移交缓冲，普通行返回 {@code false} 由调用方入缓冲。
+         * <p>
+         * 兼容命令未输出尾部换行符导致标记紧贴在上一行末尾的场景（如 {@code printf "ok"}）：
+         * 会将标记前的前缀内容保留到当前输出缓冲后再完成该条命令。
          *
          * @param line    当前读取的行
          * @param isError 是否来自错误输出流
@@ -639,14 +707,22 @@ public final class ShellSession {
          * @return 若是已处理的标记行返回 {@code true}（不应再入缓冲）
          */
         private boolean handleLine(@NonNull String line, boolean isError, @NonNull List<String> buffer) {
-            Marker marker = parseMarker(line);
+            String prefix = "HTM_" + token + "_";
+            int markerStart = line.indexOf(prefix);
+            if (markerStart < 0) {
+                return false;
+            }
+            Marker marker = parseMarker(line, markerStart, prefix);
             if (marker == null) {
                 return false;
             }
             PendingCommand pc = pending.get(marker.id);
             if (pc == null || pc.generation != generation || !pc.nonce.equals(marker.nonce)) {
-                // 非本会话的有效标记（伪造/陈旧/nonce 不匹配）：丢弃该行而非回退入缓冲，避免污染后续命令输出。
-                return true;
+                // 非本会话的有效标记（伪造/陈旧/nonce 不匹配）：整行标记丢弃；行内误撞前缀时保留原行。
+                return markerStart == 0;
+            }
+            if (markerStart > 0 && buffer.size() < maxOutputLines) {
+                buffer.add(line.substring(0, markerStart));
             }
             if (isError) {
                 pc.errLines = toArray(buffer);
@@ -659,12 +735,8 @@ public final class ShellSession {
         }
 
         @Nullable
-        private Marker parseMarker(@NonNull String line) {
-            String prefix = "HTM_" + token + "_";
-            if (!line.startsWith(prefix)) {
-                return null;
-            }
-            String body = line.substring(prefix.length());
+        private Marker parseMarker(@NonNull String line, int markerStart, @NonNull String prefix) {
+            String body = line.substring(markerStart + prefix.length());
             int underscore = body.indexOf('_');
             int comma = body.indexOf(',');
             if (underscore < 0 || comma < 0 || underscore >= comma) {

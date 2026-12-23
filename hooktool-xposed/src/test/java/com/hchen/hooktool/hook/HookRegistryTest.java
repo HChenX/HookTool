@@ -150,4 +150,30 @@ class HookRegistryTest {
         Map<String, Object> saved = HookRegistry.saveState(null);
         assertNull(saved.get("__hooktool_thisObject:com.example.Target"));
     }
+
+    @Test
+    void tracksDistinctHooksByIdentityEvenWhenEqualsMatches() {
+        class EqualHook extends AbsHook {
+            @Override
+            public boolean equals(Object obj) {
+                return obj instanceof EqualHook;
+            }
+
+            @Override
+            public int hashCode() {
+                return 42;
+            }
+        }
+        AbsHook first = new EqualHook();
+        AbsHook second = new EqualHook();
+
+        assertEquals(2, HookRegistry.getActiveCount());
+        Set<AbsHook> snapshot = HookRegistry.getActiveHooks();
+        assertTrue(snapshot.contains(first));
+        assertTrue(snapshot.contains(second));
+
+        HookRegistry.unregister(first);
+        assertEquals(1, HookRegistry.getActiveCount());
+        assertTrue(HookRegistry.getActiveHooks().contains(second));
+    }
 }

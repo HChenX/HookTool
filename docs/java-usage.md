@@ -30,7 +30,7 @@ public final class MyEntrance extends ModuleEntrance {
 }
 ```
 
-`ModuleEntrance` 负责转发框架回调并维护默认 ClassLoader。框架可能对同一包重复触发回调，安装逻辑需要自行保证幂等。`skipPackages()` 返回要跳过的包名集合。
+`ModuleEntrance` 负责转发框架回调并维护默认 ClassLoader。框架可能对同一包重复触发回调，安装逻辑需要自行保证幂等。`skipPackages()` 按包名独立过滤，多包共享同一进程时可通过 `getPackageClassLoader(packageName)` 按包名获取对应 ClassLoader，避免后续包覆盖主包默认 ClassLoader。
 
 可覆写的回调：`handleModuleLoaded`、`handlePackageLoaded`、`handlePackageReady`、`handleApplicationCreated`、`handleSystemServerStarting`、`handleHotReloading`、`handleHotReloadingFailed`、`handleHotReloaded`。
 
@@ -75,7 +75,7 @@ public void handleHotReloaded(@NonNull HotReloadedParam param, @NonNull ClassLoa
 
 ## HookConfig
 
-`HookConfig` 通过静态 setter 设置全局配置：`setLogTag` / `setLogLevel` / `setPrefsName` / `setLogExpandPaths` / `setLogExpandIgnoreClassNames` / `setHookSuccessLogEnabled`。
+`HookConfig` 通过静态 setter 设置全局配置：`setLogTag` / `setLogLevel`（`LOG_OFF` / `LOG_E` / `LOG_W` / `LOG_I` / `LOG_D`）/ `setPrefsName` / `setLogExpandPaths` / `setLogExpandIgnoreClassNames` / `setHookSuccessLogEnabled`。
 
 集合配置保存的是不可变快照：setter 会复制传入的集合，getter 直接返回那个不可变集合（`Set`）。不要修改返回值，要改就再次调用 setter。
 
@@ -206,7 +206,7 @@ Object secret = Reflect.getObjectField(field, target);
 Reflect.setObjectField(field, target, "changed");
 ```
 
-类名重载并非全覆盖：`findMethodBestMatch`、`findMethodByArgs`、`findConstructorByArgs` 等要先 `Reflect.findClass(...)` 得到 `Class` 再调用。查找失败抛出 `ReflectException`（`kind()` 区分原因）；不抛异常的写法用 `Reflect.lookupMethod(...)` / `lookupClass(...)` 等 `lookup*`，返回 `Lookup<T>`（`get()`、`getOrNull()`、`error()`）。
+类名重载并非全覆盖：`findMethodBestMatch`、`findMethodByArgs`、`findConstructorByArgs` 等要先 `Reflect.findClass(...)` 得到 `Class` 再调用。查找失败抛出 `ReflectException`（`kind()` 区分原因）；不抛异常的写法用 `Reflect.lookupMethod(...)` / `lookupClass(...)` 等 `lookup*`，返回 `Lookup<T>`（`get()`、`getOrNull()`、`error()`）。附加字段（`setAdditionalInstanceField` / `getAdditionalInstanceField`）基于对象身份（`==`）弱引用存储，不受宿主对象可变 `equals`/`hashCode` 影响。
 
 ## 热重载
 

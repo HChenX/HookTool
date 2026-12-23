@@ -36,17 +36,35 @@ internal class DslHook(
 
     override fun before() {
         val block = spec.before ?: return
-        block(FrameImpl(this, DslStage.BEFORE, null))
+        val pool = FRAME_POOL.get()!!
+        val frame = pool.acquire(this, DslStage.BEFORE, null)
+        try {
+            block(frame)
+        } finally {
+            pool.release()
+        }
     }
 
     override fun proceed(chain: XposedInterface.Chain): Any? {
         val block = spec.proceed ?: return super.proceed(chain)
-        return block(FrameImpl(this, DslStage.PROCEED, chain))
+        val pool = FRAME_POOL.get()!!
+        val frame = pool.acquire(this, DslStage.PROCEED, chain)
+        try {
+            return block(frame)
+        } finally {
+            pool.release()
+        }
     }
 
     override fun after() {
         val block = spec.after ?: return
-        block(FrameImpl(this, DslStage.AFTER, null))
+        val pool = FRAME_POOL.get()!!
+        val frame = pool.acquire(this, DslStage.AFTER, null)
+        try {
+            block(frame)
+        } finally {
+            pool.release()
+        }
     }
 
     override fun onThrow(stage: AbsHook.Stage, e: Throwable): Boolean {
@@ -56,9 +74,14 @@ internal class DslHook(
             AbsHook.Stage.PROCEED -> DslStage.PROCEED
             AbsHook.Stage.AFTER -> DslStage.AFTER
         }
-        val frame = FrameImpl(this, mapped, null)
-        val consumed = block(frame, e)
-        return frame.isRecovered || consumed
+        val pool = FRAME_POOL.get()!!
+        val frame = pool.acquire(this, mapped, null)
+        try {
+            val consumed = block(frame, e)
+            return frame.isRecovered || consumed
+        } finally {
+            pool.release()
+        }
     }
 
     override fun onHotReloading(extras: Bundle?, state: MutableMap<String, Any?>) {
@@ -67,5 +90,44 @@ internal class DslHook(
 
     override fun onHotReloaded(thisObject: Any?, inState: MutableMap<String, Any?>) {
         group.restoreState(inState)
+    }
+
+    /**
+     * 线程本地复用池：支持递归/嵌套 Hook 调用，热路径零对象分配，释放时立即清空引用防泄漏。
+     */
+    private class FramePool {
+        private var frames = arrayOfNulls<FrameImpl>(INITIAL_CAPACITY)
+        private var depth = -1
+
+        fun acquire(hook: DslHook, stage: DslStage, chain: XposedInterface.Chain?): FrameImpl {
+            val next = depth + 1
+            if (next >= frames.size) {
+                frames = frames.copyOf(frames.size * 2)
+            }
+            var frame = frames[next]
+            if (frame == null) {
+                frame = FrameImpl()
+                frames[next] = frame
+            }
+            frame.bind(hook, stage, chain)
+            depth = next
+            return frame
+        }
+
+        fun release() {
+            if (depth >= 0 && depth < frames.size) {
+                frames[depth]?.clear()
+                depth--
+                if (depth < 0 && frames.size > SHRINK_THRESHOLD) {
+                    frames = arrayOfNulls(INITIAL_CAPACITY)
+                }
+            }
+        }
+    }
+
+    private companion object {
+        private const val INITIAL_CAPACITY = 4
+        private const val SHRINK_THRESHOLD = 16
+        private val FRAME_POOL = ThreadLocal.withInitial { FramePool() }
     }
 }

@@ -136,4 +136,18 @@ class HookConfigTest {
         assertThrows(UnsupportedOperationException.class,
             () -> HookConfig.getLogExpandPaths().add("com.example.hook"));
     }
+
+    @Test
+    void logOffAndNullSafetyChecks() {
+        int previousLevel = HookConfig.getLogLevel();
+        try {
+            HookConfig.setLogLevel(HookConfig.LOG_OFF);
+            assertEquals(HookConfig.LOG_OFF, HookConfig.getLogLevel());
+            assertTrue(HookConfig.LOG_OFF < HookConfig.LOG_E);
+            assertThrows(NullPointerException.class, () -> HookConfig.setLogTag(null));
+            assertThrows(NullPointerException.class, () -> HookConfig.setPrefsName(null));
+        } finally {
+            HookConfig.setLogLevel(previousLevel);
+        }
+    }
 }

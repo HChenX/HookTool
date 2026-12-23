@@ -478,4 +478,45 @@ class AbsHookTest {
         assertTrue(text[0].contains("Target"));
         assertTrue(text[0].contains("run"));
     }
+
+    @Test
+    void nestedDistinctHooksCanReadOwnStateOnSharedStack() throws Throwable {
+        final List<Object> observed = new ArrayList<>();
+        final AbsHook[] outerRef = new AbsHook[1];
+        final FakeBuilder[] innerBuilderRef = new FakeBuilder[1];
+
+        AbsHook inner = new AbsHook() {
+            @Override
+            public void before() {
+                observed.add("inner:" + getArg(0));
+                observed.add("outer-from-inner:" + outerRef[0].getArg(0));
+            }
+        };
+        AbsHook outer = new AbsHook() {
+            @Override
+            public void before() {
+                observed.add("outer:" + getArg(0));
+                try {
+                    innerBuilderRef[0].hooker.intercept(new FakeChain(targetMethod(), this, "in-arg"));
+                } catch (Throwable ignored) {
+                    // 不应发生
+                }
+            }
+
+            @Override
+            public void after() {
+                observed.add("outer-after:" + getArg(0));
+            }
+        };
+        outerRef[0] = outer;
+        innerBuilderRef[0] = install(inner);
+        FakeBuilder outerBuilder = install(outer);
+
+        outerBuilder.hooker.intercept(new FakeChain(targetMethod(), this, "out-arg"));
+
+        assertEquals(
+            Arrays.asList("outer:out-arg", "inner:in-arg", "outer-from-inner:out-arg", "outer-after:out-arg"),
+            observed
+        );
+    }
 }

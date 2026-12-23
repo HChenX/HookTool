@@ -52,11 +52,10 @@ public final class ShellTool {
      */
     private static final long ROOT_CHECK_TIMEOUT_MS = 5_000;
 
-    private static final ShellTool sInstance = new ShellTool();
-
     private static volatile boolean sIsRoot = false;
     private static volatile String[] sShellCommands = new String[]{"su", "sh"};
-    private static final ProcessFactory DEFAULT_PROCESS_FACTORY = command -> Runtime.getRuntime().exec(command);
+    private static final ProcessFactory DEFAULT_PROCESS_FACTORY =
+        command -> new ProcessBuilder(command.trim().split("\\s+")).start();
     private static volatile ProcessFactory sProcessFactory = DEFAULT_PROCESS_FACTORY;
 
     /** 普通模式会话。 */
@@ -65,7 +64,11 @@ public final class ShellTool {
     /** Root 模式会话。 */
     private static final ShellSession ROOT_SESSION =
         new ShellSession(command -> sProcessFactory.start(command));
-    /** 最近一次 {@link #obtain()} 选中的会话，实例 API 均委托给它。 */
+    /** 普通模式门面实例（固定绑定普通会话，避免跨线程切换模式互相干扰）。 */
+    private static final ShellTool NORMAL_TOOL = new ShellTool(NORMAL_SESSION);
+    /** Root 模式门面实例（固定绑定 Root 会话，避免跨线程切换模式互相干扰）。 */
+    private static final ShellTool ROOT_TOOL = new ShellTool(ROOT_SESSION);
+    /** 最近一次 {@link #obtain()} 选中的会话，供静态 {@link #isActive()} 查询。 */
     private static volatile ShellSession sActiveSession = NORMAL_SESSION;
 
     private static final ExecutorService ROOT_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
@@ -74,7 +77,10 @@ public final class ShellTool {
         return thread;
     });
 
-    private ShellTool() {
+    private final ShellSession mSession;
+
+    private ShellTool(@NonNull ShellSession session) {
+        mSession = session;
     }
 
     /**
@@ -111,7 +117,7 @@ public final class ShellTool {
             session.init(isRoot ? commands[0] : commands[1]);
         }
         sActiveSession = session;
-        return sInstance;
+        return toolFor(isRoot);
     }
 
     /**
@@ -120,12 +126,12 @@ public final class ShellTool {
      * 仅切换后续 {@link #obtain()} 使用的会话；两种模式的会话彼此独立，可同时存活。
      *
      * @param isRoot {@code true} 启用 Root 模式，{@code false} 使用普通模式
-     * @return {@link ShellTool} 单例实例，支持链式调用
+     * @return 对应模式的 {@link ShellTool} 实例，支持链式调用
      */
     @NonNull
     public static ShellTool setRoot(boolean isRoot) {
         ShellTool.sIsRoot = isRoot;
-        return sInstance;
+        return toolFor(isRoot);
     }
 
     /**
@@ -134,12 +140,12 @@ public final class ShellTool {
      * 数组长度必须为 2：第一个元素为 Root 模式命令，第二个为普通模式命令。
      *
      * @param commands Shell 命令数组，长度必须为 2
-     * @return {@link ShellTool} 单例实例，支持链式调用
+     * @return 当前默认模式的 {@link ShellTool} 实例，支持链式调用
      */
     @NonNull
     public static ShellTool setShellCommands(@NonNull String[] commands) {
         sShellCommands = commands.clone();
-        return sInstance;
+        return toolFor(sIsRoot);
     }
 
     /**
@@ -148,13 +154,13 @@ public final class ShellTool {
      * 设置新监听器会覆盖此前注册的全局监听器；回调在读取线程上执行，回调内请勿同步调用 {@link #exec()}。
      *
      * @param execListener 执行监听器实例；传 {@code null} 可取消监听
-     * @return {@link ShellTool} 单例实例，支持链式调用
+     * @return 当前默认模式的 {@link ShellTool} 实例，支持链式调用
      */
     @NonNull
     public static ShellTool setExecListener(@Nullable IExecListener execListener) {
         NORMAL_SESSION.setExecListener(execListener);
         ROOT_SESSION.setExecListener(execListener);
-        return sInstance;
+        return toolFor(sIsRoot);
     }
 
     /**
@@ -163,13 +169,13 @@ public final class ShellTool {
      * 监听器的 {@code onCommand} 方法返回 {@code false} 时将阻止该命令的执行。
      *
      * @param listener 命令监听器实例；传 {@code null} 可取消监听
-     * @return {@link ShellTool} 单例实例，支持链式调用
+     * @return 当前默认模式的 {@link ShellTool} 实例，支持链式调用
      */
     @NonNull
     public static ShellTool setCommandListener(@Nullable ICommandListener listener) {
         NORMAL_SESSION.setCommandListener(listener);
         ROOT_SESSION.setCommandListener(listener);
-        return sInstance;
+        return toolFor(sIsRoot);
     }
 
     /**
@@ -192,31 +198,31 @@ public final class ShellTool {
     }
 
     /**
-     * 启用命令拼接模式。
+     * 启用命令拼接模式（当前线程隔离）。
      * <p>
      * 启用后，通过 {@link #cmd(String)} 添加的多条命令将以换行符连接后拼接为一条命令一次性执行；拼接模式在执行一次后自动关闭。
      *
-     * @return {@link ShellTool} 单例实例，支持链式调用
+     * @return 当前 {@link ShellTool} 实例，支持链式调用
      */
     @NonNull
     public ShellTool enableSplicingMode() {
-        sActiveSession.enableSplicingMode();
-        return sInstance;
+        mSession.enableSplicingMode();
+        return this;
     }
 
     /**
-     * 添加一条待执行的 Shell 命令。
+     * 添加一条待执行的 Shell 命令（当前线程隔离）。
      * <p>
      * 命令内容若包含 {@code exit} 会终止持久化 Shell 会话，之后需重新 {@link #obtain()}。
      *
      * @param cmd 命令字符串
-     * @return {@link ShellTool} 单例实例，支持链式调用
+     * @return 当前 {@link ShellTool} 实例，支持链式调用
      * @throws IllegalStateException Shell 流已失效时抛出
      */
     @NonNull
     public ShellTool cmd(@NonNull String cmd) {
-        sActiveSession.cmd(cmd);
-        return sInstance;
+        mSession.cmd(cmd);
+        return this;
     }
 
     /**
@@ -228,7 +234,18 @@ public final class ShellTool {
      */
     @NonNull
     public ShellResult exec() {
-        return sActiveSession.exec();
+        return mSession.exec();
+    }
+
+    /**
+     * 同步执行指定命令（无共享构建状态，推荐在并发场景直接使用）。
+     *
+     * @param cmd 命令字符串
+     * @return 命令执行流程结果
+     */
+    @NonNull
+    public ShellResult exec(@NonNull String cmd) {
+        return mSession.exec(cmd);
     }
 
     /**
@@ -240,7 +257,7 @@ public final class ShellTool {
      */
     @NonNull
     public CompletableFuture<ShellResult> async() {
-        return sActiveSession.async();
+        return mSession.async();
     }
 
     /**
@@ -251,7 +268,30 @@ public final class ShellTool {
      */
     @NonNull
     public CompletableFuture<ShellResult> async(@NonNull IExecListener execListener) {
-        return sActiveSession.async(execListener);
+        return mSession.async(execListener);
+    }
+
+    /**
+     * 异步执行指定命令（无共享构建状态，推荐在并发场景直接使用）。
+     *
+     * @param cmd 命令字符串
+     * @return 命令结果的 {@link CompletableFuture} 句柄
+     */
+    @NonNull
+    public CompletableFuture<ShellResult> async(@NonNull String cmd) {
+        return mSession.async(cmd);
+    }
+
+    /**
+     * 异步执行指定命令，并向本次监听器回调结果。
+     *
+     * @param cmd          命令字符串
+     * @param execListener 本次命令的监听器
+     * @return 命令结果的 {@link CompletableFuture} 句柄
+     */
+    @NonNull
+    public CompletableFuture<ShellResult> async(@NonNull String cmd, @Nullable IExecListener execListener) {
+        return mSession.async(cmd, execListener);
     }
 
     // --------------------------------------- Root Check -------------------------------------------
@@ -359,6 +399,11 @@ public final class ShellTool {
     @NonNull
     private static ShellSession sessionFor(boolean isRoot) {
         return isRoot ? ROOT_SESSION : NORMAL_SESSION;
+    }
+
+    @NonNull
+    private static ShellTool toolFor(boolean isRoot) {
+        return isRoot ? ROOT_TOOL : NORMAL_TOOL;
     }
 
     private static void validateShellCommands(@Nullable String[] commands) {

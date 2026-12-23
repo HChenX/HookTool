@@ -18,9 +18,9 @@
  */
 package com.hchen.hooktool.reflect;
 
+import java.lang.ref.Reference;
+import java.lang.ref.SoftReference;
 import java.lang.ref.WeakReference;
-import java.util.Map;
-import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -28,18 +28,18 @@ import java.util.function.Supplier;
 /**
  * 按类缓存的成员查找结果，同时记录查找失败。
  * <p>
- * 缓存使用弱引用，类的类加载器仍可被回收。
+ * 外层使用无锁并发弱键映射，内层成员槽位采用 {@link SoftReference}，
+ * 在避免 Minor GC 导致缓存雪崩的同时，内存吃紧时仍可释放反射对象与关联类加载器。
  *
  * @param <T> 缓存的成员类型
  * @author 焕晨HChen
  */
 final class MemberCache<T> {
-    private final Map<Class<?>, ConcurrentHashMap<String, Slot<T>>> mMaps = new WeakHashMap<>();
+    private final WeakIdentityMap<Class<?>, ConcurrentHashMap<String, Slot<T>>> mMaps =
+        new WeakIdentityMap<>();
 
     private ConcurrentHashMap<String, Slot<T>> mapFor(Class<?> owner) {
-        synchronized (mMaps) {
-            return mMaps.computeIfAbsent(owner, key -> new ConcurrentHashMap<>());
-        }
+        return mMaps.computeIfAbsent(owner, ConcurrentHashMap::new);
     }
 
     /**
@@ -93,23 +93,34 @@ final class MemberCache<T> {
      * @author 焕晨HChen
      */
     static final class Slot<T> {
-        private static final Slot<?> EMPTY = new Slot<>(null);
+        private static final Slot<?> EMPTY = new Slot<>((Reference<?>) null);
 
-        private final WeakReference<T> mRef;
+        private final Reference<T> mRef;
 
-        private Slot(T value) {
-            mRef = value == null ? null : new WeakReference<>(value);
+        private Slot(Reference<T> ref) {
+            mRef = ref;
         }
 
         /**
-         * 创建持有有效值的缓存项。
+         * 创建持有有效值的缓存项（软引用，避免 Minor GC 过早回收反射成员）。
          *
          * @param value 缓存值
          * @param <T>   成员类型
          * @return 缓存项
          */
         static <T> Slot<T> of(T value) {
-            return new Slot<>(value);
+            return new Slot<>(value == null ? null : new SoftReference<>(value));
+        }
+
+        /**
+         * 创建使用弱引用的缓存项（适用于类对象等已有强引用根的缓存，不阻碍类加载器卸载）。
+         *
+         * @param value 缓存值
+         * @param <T>   成员类型
+         * @return 缓存项
+         */
+        static <T> Slot<T> ofWeak(T value) {
+            return new Slot<>(value == null ? null : new WeakReference<>(value));
         }
 
         /**
