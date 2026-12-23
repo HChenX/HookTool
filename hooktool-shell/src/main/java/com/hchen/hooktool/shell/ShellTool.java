@@ -87,13 +87,14 @@ public final class ShellTool {
      */
     @NonNull
     public static ShellTool obtain() {
-        ShellSession session = sessionFor(sIsRoot);
-        sActiveSession = session;
+        boolean isRoot = sIsRoot;
+        ShellSession session = sessionFor(isRoot);
         if (!session.isActive()) {
             String[] commands = sShellCommands;
             validateShellCommands(commands);
-            session.init(sIsRoot ? commands[0] : commands[1]);
+            session.init(isRoot ? commands[0] : commands[1]);
         }
+        sActiveSession = session;
         return sInstance;
     }
 

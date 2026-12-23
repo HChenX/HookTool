@@ -23,7 +23,7 @@ import io.github.libxposed.api.XposedInterfaceWrapper
 /**
  * 测试专用桥接：ModuleData.setWrapper 为包级可见，放在同包中调用。
  */
-object TestModuleDataBridge {
+internal object TestModuleDataBridge {
     @JvmStatic
     fun setWrapper(wrapper: XposedInterfaceWrapper) {
         ModuleData.setWrapper(wrapper)

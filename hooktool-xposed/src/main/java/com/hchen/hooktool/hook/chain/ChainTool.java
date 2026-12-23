@@ -25,6 +25,7 @@ import androidx.annotation.Nullable;
 
 import com.hchen.hooktool.hook.AbsHook;
 import com.hchen.hooktool.hook.Hook;
+import com.hchen.hooktool.hook.HookRegistry;
 import com.hchen.hooktool.log.AndroidLog;
 import com.hchen.hooktool.reflect.Reflect;
 import com.hchen.hooktool.reflect.Throwables;
@@ -226,6 +227,7 @@ public final class ChainTool {
                         AndroidLog.logW(TAG, "Failed to roll back an installed hook handle.", unhookError);
                     }
                 }
+                HookRegistry.unregister(mChainData.absHook);
                 Throwables.throwIt(throwable);
             }
         } finally {

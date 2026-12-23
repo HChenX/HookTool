@@ -19,6 +19,7 @@
 package com.hchen.hooktool.kt.internal
 
 import com.hchen.hooktool.hook.Hook
+import com.hchen.hooktool.hook.HookRegistry
 import com.hchen.hooktool.kt.HookGroup
 import com.hchen.hooktool.kt.MissingMember
 import com.hchen.hooktool.kt.MissingPolicy
@@ -84,7 +85,12 @@ internal object Installer {
         for (member in spec.members) {
             if (member.kind == MemberKind.CLINIT) {
                 val hook = DslHook(member, group)
-                val handle = Hook.hookClassInitializer(clazz, hook)
+                val handle = try {
+                    Hook.hookClassInitializer(clazz, hook)
+                } catch (throwable: Throwable) {
+                    HookRegistry.unregister(hook)
+                    throw throwable
+                }
                 group.add(hook, handle, "${clazz.name}.<clinit>")
                 logInstall(member, "${clazz.name}.<clinit>")
                 continue
@@ -120,7 +126,12 @@ internal object Installer {
                     )
                 }
                 val hook = DslHook(member, group)
-                val handle = Hook.hook(executable, hook)
+                val handle = try {
+                    Hook.hook(executable, hook)
+                } catch (throwable: Throwable) {
+                    HookRegistry.unregister(hook)
+                    throw throwable
+                }
                 group.add(hook, handle, executable.toGenericString())
                 logInstall(member, executable.toGenericString())
             }

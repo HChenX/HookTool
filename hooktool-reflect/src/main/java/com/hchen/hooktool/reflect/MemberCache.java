@@ -141,7 +141,7 @@ final class MemberCache<T> {
          * @param <T>     成员类型
          * @return 失败缓存项
          */
-        static <T> Slot<T> failed(Throwable failure) {
+        private static <T> Slot<T> failed(Throwable failure) {
             return new Slot<>(null, failure);
         }
 
@@ -150,7 +150,7 @@ final class MemberCache<T> {
          *
          * @return 失败原因，未缓存时为 null
          */
-        Throwable failure() {
+        private Throwable failure() {
             return mFailure;
         }
 
@@ -183,18 +183,5 @@ final class MemberCache<T> {
             return mRef == null ? null : mRef.get();
         }
 
-        /**
-         * 获取缓存值，为空时抛出异常。
-         *
-         * @param error 生成异常的逻辑
-         * @return 缓存值
-         */
-        T orElseThrow(Supplier<Throwable> error) {
-            T value = getOrNull();
-            if (value == null) {
-                Throwables.throwIt(error.get());
-            }
-            return value;
-        }
     }
 }

@@ -169,7 +169,7 @@ final class ReflectAccess {
     }
 
     @NonNull
-    static Field requireInstanceField(@NonNull Field field) {
+    private static Field requireInstanceField(@NonNull Field field) {
         if (Modifier.isStatic(field.getModifiers())) {
             throw new IllegalArgumentException("Expected instance field, but " + field + " is static.");
         }
@@ -178,7 +178,7 @@ final class ReflectAccess {
     }
 
     @NonNull
-    static Field requireStaticField(@NonNull Field field) {
+    private static Field requireStaticField(@NonNull Field field) {
         if (!Modifier.isStatic(field.getModifiers())) {
             throw new IllegalArgumentException("Expected static field, but " + field + " is an instance field.");
         }

@@ -60,11 +60,11 @@ public final class ShellSession {
     /**
      * 同步 {@link #exec()} 阻塞等待结果的最大时长（毫秒）。
      */
-    static final long DEFAULT_EXEC_TIMEOUT_MS = 10_000;
+    private static final long DEFAULT_EXEC_TIMEOUT_MS = 10_000;
     /**
      * 命令级兜底超时（毫秒）：超过该时长仍未收敛的命令将以失败完成，防止命令句柄泄漏。
      */
-    static final long DEFAULT_COMMAND_TIMEOUT_MS = 15_000;
+    private static final long DEFAULT_COMMAND_TIMEOUT_MS = 15_000;
 
     /**
      * 全局自增命令 ID，跨会话重建持续递增，永不复用。
@@ -791,12 +791,12 @@ public final class ShellSession {
          * @author 焕晨HChen
          */
         private static final class Marker {
-            final long id;
+            private final long id;
             @NonNull
-            final String nonce;
-            final String exitCode;
+            private final String nonce;
+            private final String exitCode;
 
-            Marker(long id, @NonNull String nonce, @NonNull String exitCode) {
+            private Marker(long id, @NonNull String nonce, @NonNull String exitCode) {
                 this.id = id;
                 this.nonce = nonce;
                 this.exitCode = exitCode;
@@ -808,33 +808,33 @@ public final class ShellSession {
          *
          * @author 焕晨HChen
          */
-        static final class PendingCommand {
-            final long id;
-            final int generation;
+        private static final class PendingCommand {
+            private final long id;
+            private final int generation;
             @NonNull
-            final String command;
+            private final String command;
             @NonNull
-            final CompletableFuture<ShellResult> future;
+            private final CompletableFuture<ShellResult> future;
             @Nullable
-            final IExecListener perCmdListener;
+            private final IExecListener perCmdListener;
             /**
              * 本命令结束标记前缀中携带的随机 nonce，用于校验标记真伪。
              */
             @NonNull
-            final String nonce;
+            private final String nonce;
             /**
              * 命令是否已被完整执行一次（回调 + 完成 + 清理），用于双读取线程与超时任务并发防护。
              */
-            final AtomicBoolean completed = new AtomicBoolean();
+            private final AtomicBoolean completed = new AtomicBoolean();
             /**
              * 标准输出/错误输出的收集结果，为 {@code null} 表示该流标记尚未到达。
              */
-            volatile String[] outLines;
-            volatile String[] errLines;
-            volatile String exitCode = "-1";
-            volatile ScheduledFuture<?> timeoutTask;
+            private volatile String[] outLines;
+            private volatile String[] errLines;
+            private volatile String exitCode = "-1";
+            private volatile ScheduledFuture<?> timeoutTask;
 
-            PendingCommand(long id, int generation, @NonNull String command,
+            private PendingCommand(long id, int generation, @NonNull String command,
                            @Nullable IExecListener perCmdListener, @NonNull String nonce) {
                 this.id = id;
                 this.generation = generation;

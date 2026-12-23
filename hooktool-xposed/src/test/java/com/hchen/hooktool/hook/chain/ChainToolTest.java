@@ -82,6 +82,7 @@ class ChainToolTest {
 
         assertEquals(1, fake.handles.size());
         assertEquals(1, fake.handles.get(0).unhookCount);
+        assertEquals(0, HookRegistry.getActiveCount());
     }
 
     @Test
@@ -95,5 +96,6 @@ class ChainToolTest {
         assertEquals(2, fake.handles.size());
         assertEquals(1, fake.handles.get(0).unhookCount);
         assertEquals(1, fake.handles.get(1).unhookCount);
+        assertEquals(0, HookRegistry.getActiveCount());
     }
 }

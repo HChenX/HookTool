@@ -18,21 +18,24 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: '21'
 
-      # ubuntu-latest 自带 Android SDK；setup-android 负责接受 license 并补齐 platform-tools。
+      # ubuntu-latest 自带 Android SDK；setup-android v4 负责接受 license 并补齐 platform-tools。
+      # v4 的默认 packages 已不含 Google 下线的 legacy tools 包（v3 的默认值会触发 sdkmanager 安装失败）。
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
 
       # gradle/actions/setup-gradle 默认启用 Gradle 依赖与构建缓存。
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew

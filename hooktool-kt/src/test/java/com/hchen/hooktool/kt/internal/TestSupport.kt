@@ -45,6 +45,7 @@ internal class FakeHookHandle(private val executable: Executable?) : XposedInter
 /** 记录 builder 配置的假 HookBuilder。 */
 internal class FakeHookBuilder(val executable: Executable?) : XposedInterface.HookBuilder {
     var priority: Int = XposedInterface.PRIORITY_DEFAULT
+    var interceptError: Throwable? = null
     var exceptionMode: XposedInterface.ExceptionMode? = null
     var id: String? = null
     var hooker: XposedInterface.Hooker? = null
@@ -61,6 +62,7 @@ internal class FakeHookBuilder(val executable: Executable?) : XposedInterface.Ho
     }
 
     override fun intercept(hooker: XposedInterface.Hooker): XposedInterface.HookHandle {
+        interceptError?.let { throw it }
         this.hooker = hooker
         return FakeHookHandle(executable).also { handle = it }
     }
@@ -74,6 +76,7 @@ internal class FakeHookBuilder(val executable: Executable?) : XposedInterface.Ho
 /** 通过动态代理伪造 XposedInterface，并注入 ModuleData。 */
 internal class FakeXposedEnv {
     val builders = mutableListOf<FakeHookBuilder>()
+    var interceptError: Throwable? = null
 
     val handles: List<FakeHookHandle>
         get() = builders.mapNotNull { it.handle }
@@ -86,8 +89,8 @@ internal class FakeXposedEnv {
             arrayOf(XposedInterface::class.java),
         ) { proxy, method, args ->
             when (method.name) {
-                "hook" -> FakeHookBuilder(args[0] as Executable).also { builders += it }
-                "hookClassInitializer" -> FakeHookBuilder(null).also { builders += it }
+                "hook" -> FakeHookBuilder(args[0] as Executable).also { it.interceptError = interceptError; builders += it }
+                "hookClassInitializer" -> FakeHookBuilder(null).also { it.interceptError = interceptError; builders += it }
                 "getFrameworkName" -> "fake"
                 "getFrameworkVersion" -> "1.0"
                 "getFrameworkVersionCode" -> 1L

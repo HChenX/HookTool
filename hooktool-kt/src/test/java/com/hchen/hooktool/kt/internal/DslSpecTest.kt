@@ -444,6 +444,21 @@ class DslSpecTest {
         assertEquals(0, HookRegistry.getActiveCount())
     }
 
+    @Test
+    fun hookFailureUnregistersConstructedDslHook() {
+        val env = FakeXposedEnv().activate()
+        env.interceptError = IllegalStateException("injected hook failure")
+        try {
+            val spec = ClassSpec(null, Stub::class.java, null)
+            ClassScope(spec).apply { method("onCreate") { } }
+            assertThrows(IllegalStateException::class.java) { Installer.install(spec) }
+            assertEquals(0, HookRegistry.getActiveCount())
+        } finally {
+            GroupIds.reset()
+            HookRegistry.clear()
+        }
+    }
+
     // ------------------------------- extensions -------------------------------
 
     @Test

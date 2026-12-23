@@ -172,7 +172,7 @@ final class ReflectInvoke {
     }
 
     @Nullable
-    static Object invoke(@NonNull Method method, @Nullable Object target,
+    private static Object invoke(@NonNull Method method, @Nullable Object target,
                          @NonNull Object[] args) {
         boolean isStatic = Modifier.isStatic(method.getModifiers());
         if (target != null && isStatic) {
@@ -240,14 +240,7 @@ final class ReflectInvoke {
     }
 
     @NonNull
-    static Object instantiateWithTypes(@NonNull Class<?> clazz,
-                                       @NonNull Class<?>[] parameterTypes,
-                                       @NonNull Object[] args) {
-        return instantiate(ConstructorFinder.findBest(clazz, parameterTypes), args);
-    }
-
-    @NonNull
-    static Object instantiate(@NonNull Constructor<?> constructor,
+    private static Object instantiate(@NonNull Constructor<?> constructor,
                               @NonNull Object[] args) {
         try {
             return constructor.newInstance(args);
