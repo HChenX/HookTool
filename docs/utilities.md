@@ -31,8 +31,8 @@ ShellTool.close(); // 同时关闭 Root 与普通两个会话
 - 除 `exec(cmd)` / `async(cmd)` 外，也支持链式写法 `shell.cmd("ls /data").exec()`（待执行命令按线程隔离）。
 - `ShellTool.setRoot(true)` / `setRoot(false)` 仅切换无参 `obtain()` 的默认模式，不影响已获取的句柄与另一模式的会话。
 - `ShellTool.setShellCommands(new String[]{"su", "sh"})` 自定义两种模式的启动命令（长度必须为 2）。
-- `ShellTool.isRootAvailable()` / `isRootAvailable(listener)` / `isRootAvailableAsync(listener)` 检测 Root 权限（`su -c true`，超时 5 秒）。
-- `exec` 同步等待最多 10 秒，命令级兜底 15 秒，超时返回 `ShellFailureReason.TIMEOUT`；单条命令单流默认最多缓存 `10_000` 行，超出后继续排空管道但不追加缓存，防止 OOM；支持无尾换行输出（如 `printf`）。
+- `ShellTool.isRootAvailable()` / `isRootAvailable(listener)` / `isRootAvailableAsync(listener)` 检测 Root 权限（`su -c true`，超时 5 秒）；多线程查询各自模式会话存活可用 `ShellTool.isActive(boolean)` 或句柄的 `isSessionActive()`。
+- `exec` 同步等待最多 10 秒，命令级兜底 15 秒，超时返回 `ShellFailureReason.TIMEOUT` 并立即终止已阻塞的会话进程（后续重新 `obtain()` 或 `init(...)` 即可恢复）；单条命令单流默认最多缓存 `10_000` 行，超出后继续排空管道但不追加缓存，防止 OOM；支持无尾换行输出（如 `printf`）。
 
 拼接模式用于分段构造同一条命令（按线程隔离，执行一次后自动关闭）：
 
@@ -145,4 +145,4 @@ ResInject.clearReplacements();
 ResInject.unhook();
 ```
 
-规则按 `包名:类型/资源名` 匹配，包名传 `*` 可命中所有应用（如 `*:string/demo_replaced`）。`setResReplacement` 的目标 ID 必须是注入模块资源后能解析到的模块资源。内部按 `resId` 维护热路径查找缓存与负缓存，规则增删或清空时自动失效。
+规则按 `包名:类型/资源名` 匹配，包名传 `*` 可命中所有应用（如 `*:string/demo_replaced`）。`setResReplacement` 的目标 ID 必须是注入模块资源后能解析到的模块资源。内部按 `Resources` 实例弱引用隔离维护 `resId` 热路径查找缓存与负缓存，规则增删或清空时自动失效；`ResInject.unhook()` 会一并卸载资源注入与替换 Hook，再次启用需重新调用 `injectModuleRes()`。

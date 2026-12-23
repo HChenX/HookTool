@@ -196,6 +196,9 @@ public final class ChainTool {
         try {
             runFind();
             if (mChainData.throwable != null) {
+                if (mChainData.absHook != null) {
+                    HookRegistry.unregister(mChainData.absHook);
+                }
                 if (mChainData.isIgnoreThrow) {
                     return;
                 }
@@ -211,6 +214,9 @@ public final class ChainTool {
             }
 
             if (mChainData.executables == null || mChainData.executables.length == 0) {
+                if (mChainData.absHook != null) {
+                    HookRegistry.unregister(mChainData.absHook);
+                }
                 return;
             }
             List<XposedInterface.HookHandle> installed = new ArrayList<>(mChainData.executables.length);

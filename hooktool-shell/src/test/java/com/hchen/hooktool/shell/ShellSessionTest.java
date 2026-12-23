@@ -366,4 +366,43 @@ class ShellSessionTest {
             session.close();
         }
     }
+
+    @Test
+    void timeoutTerminatesWedgedSessionSoReinitRecoversCleanly() throws Exception {
+        FakeProcess wedged = new FakeProcess(cmd -> null);
+        FakeProcess healthy = new FakeProcess(cmd -> FakeProcess.Reply.ok("recovered:" + cmd));
+        int[] starts = {0};
+        ShellSession session = new ShellSession(command -> starts[0]++ == 0 ? wedged : healthy, 100, 10_000);
+        try {
+            session.init("sh");
+            ShellResult timedOut = session.exec("sleep 100");
+            assertEquals(ShellFailureReason.TIMEOUT,
+                assertInstanceOf(ShellResult.Failed.class, timedOut).reason());
+            assertFalse(session.isActive(), "Timed out session must be torn down");
+            assertFalse(wedged.isAlive(), "Wedged process must be destroyed on timeout");
+
+            // 重新 init 后应启动全新的健康进程，不再受卡死进程影响。
+            session.init("sh");
+            assertTrue(session.isActive());
+            ShellResult recovered = session.exec("echo ok");
+            ShellResult.Completed completed = assertInstanceOf(ShellResult.Completed.class, recovered);
+            assertArrayEquals(new String[]{"recovered:echo ok"}, completed.result().outputs());
+        } finally {
+            session.close();
+        }
+    }
+
+    @Test
+    void crlfCommandIsNormalizedBeforeWriting() {
+        FakeProcess process = new FakeProcess(cmd -> FakeProcess.Reply.ok("ok"));
+        ShellSession session = newSession(process);
+        try {
+            session.init("sh");
+            ShellResult result = session.exec("echo a\r\necho b");
+            assertInstanceOf(ShellResult.Completed.class, result);
+            assertEquals(List.of("echo a\necho b"), process.commands());
+        } finally {
+            session.close();
+        }
+    }
 }

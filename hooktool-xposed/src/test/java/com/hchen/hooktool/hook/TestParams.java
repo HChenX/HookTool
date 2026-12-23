@@ -20,6 +20,7 @@ package com.hchen.hooktool.hook;
 
 import android.os.Bundle;
 
+import java.lang.reflect.Proxy;
 import java.util.List;
 
 import io.github.libxposed.api.XposedInterface;
@@ -30,6 +31,20 @@ import io.github.libxposed.api.XposedModuleInterface;
  */
 public final class TestParams {
     private TestParams() {
+    }
+
+    public static XposedModuleInterface.PackageLoadedParam packageLoadedParam(
+        String packageName, ClassLoader defaultClassLoader, boolean firstPackage) {
+        return (XposedModuleInterface.PackageLoadedParam) Proxy.newProxyInstance(
+            XposedModuleInterface.PackageLoadedParam.class.getClassLoader(),
+            new Class<?>[]{XposedModuleInterface.PackageLoadedParam.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "getPackageName" -> packageName;
+                case "getDefaultClassLoader" -> defaultClassLoader;
+                case "isFirstPackage" -> firstPackage;
+                default -> null;
+            }
+        );
     }
 
     public static final class HotReloadedParam implements XposedModuleInterface.HotReloadedParam {

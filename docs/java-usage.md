@@ -30,7 +30,7 @@ public final class MyEntrance extends ModuleEntrance {
 }
 ```
 
-`ModuleEntrance` 负责转发框架回调并维护默认 ClassLoader。框架可能对同一包重复触发回调，安装逻辑需要自行保证幂等。`skipPackages()` 按包名独立过滤，多包共享同一进程时可通过 `getPackageClassLoader(packageName)` 按包名获取对应 ClassLoader，避免后续包覆盖主包默认 ClassLoader。
+`ModuleEntrance` 负责转发框架回调并维护默认 ClassLoader。框架可能对同一包重复触发回调，安装逻辑需要自行保证幂等。`skipPackages()` 按包名独立过滤，多包共享同一进程时可通过 `getPackageClassLoader(packageName)` 按包名获取对应 ClassLoader（热重载后亦会自动恢复），避免后续包覆盖主包默认 ClassLoader。仅在子类覆写 `handleApplicationCreated` 时才会挂接 `Application.attach` 钩子。
 
 可覆写的回调：`handleModuleLoaded`、`handlePackageLoaded`、`handlePackageReady`、`handleApplicationCreated`、`handleSystemServerStarting`、`handleHotReloading`、`handleHotReloadingFailed`、`handleHotReloaded`。
 

@@ -188,6 +188,25 @@ public final class ShellTool {
     }
 
     /**
+     * 判断指定模式（Root 或普通）的 Shell 会话是否处于活跃状态，不受跨线程模式切换影响。
+     *
+     * @param isRoot {@code true} 查询 Root 会话，{@code false} 查询普通会话
+     * @return 对应会话活跃时返回 {@code true}
+     */
+    public static boolean isActive(boolean isRoot) {
+        return sessionFor(isRoot).isActive();
+    }
+
+    /**
+     * 判断当前实例所绑定模式的 Shell 会话是否处于活跃状态。
+     *
+     * @return 绑定会话活跃时返回 {@code true}
+     */
+    public boolean isSessionActive() {
+        return mSession.isActive();
+    }
+
+    /**
      * 关闭当前 Shell 进程流并释放所有相关资源。
      * <p>
      * 会同时关闭 Root 与普通两个会话；关闭后不会自动重建，需要重建请重新调用 {@link #obtain()}。
@@ -377,8 +396,11 @@ public final class ShellTool {
             return false;
         } finally {
             if (process != null) {
-                // 先终止进程再关闭流，避免挂起的子进程阻塞关闭动作。
+                // 先终止进程再关闭流，避免挂起的子进程阻塞关闭动作；忽略 SIGTERM 时强杀防僵尸/孤儿进程。
                 process.destroy();
+                if (process.isAlive()) {
+                    process.destroyForcibly();
+                }
                 closeQuietly(process.getInputStream());
                 closeQuietly(process.getErrorStream());
             }

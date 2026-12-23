@@ -209,6 +209,9 @@ public final class ShellSession {
         streamThread = null;
         if (oldProcess != null) {
             oldProcess.destroy();
+            if (oldProcess.isAlive()) {
+                oldProcess.destroyForcibly();
+            }
         }
         if (oldOs != null) {
             try {
@@ -313,6 +316,8 @@ public final class ShellSession {
             return future.get(execTimeoutMs, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
             AndroidLog.logW(TAG, "Shell exec timed out for command: " + cmd + ".", e);
+            // 持久 Shell 已被超时命令阻塞，立即终止当前会话，避免后续命令排队雪崩超时或输出串扰。
+            closeInternal(true);
             return new ShellResult.Failed(ShellFailureReason.TIMEOUT);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -446,6 +451,8 @@ public final class ShellSession {
             if (st != null) {
                 st.pending.remove(pc.id);
             }
+            // 超时命令已占死单进程 Shell，立即强拆会话以便调用方重新 init()/obtain() 恢复。
+            closeInternal(true);
         }, commandTimeoutMs, TimeUnit.MILLISECONDS);
     }
 
@@ -462,9 +469,10 @@ public final class ShellSession {
             return false;
         }
         try {
+            String normalized = cmd.replace("\r\n", "\n").replace('\r', '\n');
             output.write('{');
             output.write(LINE_BREAK);
-            for (String line : cmd.split("\n")) {
+            for (String line : normalized.split("\n", -1)) {
                 output.write(line.getBytes(StandardCharsets.UTF_8));
                 output.write(LINE_BREAK);
             }
@@ -484,6 +492,15 @@ public final class ShellSession {
      * 关闭当前 Shell 进程流并释放所有相关资源。
      */
     public void close() {
+        closeInternal(false);
+    }
+
+    /**
+     * 关闭会话核心实现。
+     *
+     * @param forceImmediate {@code true} 时跳过发送 {@code exit} 与优雅等待，直接终止已挂起进程（用于超时回收路径）
+     */
+    private void closeInternal(boolean forceImmediate) {
         final Process oldProcess;
         final DataOutputStream oldOs;
         final StreamThread st;
@@ -506,7 +523,7 @@ public final class ShellSession {
         }
 
         // 以下操作会在管道上阻塞或等待子进程，必须在监视器之外完成，否则会话里任何调用都会被一起挂住。
-        if (alive && oldOs != null) {
+        if (!forceImmediate && alive && oldOs != null) {
             try {
                 synchronized (writeLock) {
                     oldOs.write("exit".getBytes(StandardCharsets.UTF_8));
@@ -519,16 +536,23 @@ public final class ShellSession {
         }
 
         if (oldProcess != null) {
-            try {
-                oldProcess.waitFor(3, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+            if (!forceImmediate) {
+                try {
+                    oldProcess.waitFor(3, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
             }
             oldProcess.destroy();
-            try {
-                oldProcess.waitFor(1, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+            if (!forceImmediate) {
+                try {
+                    oldProcess.waitFor(1, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            if (oldProcess.isAlive()) {
+                oldProcess.destroyForcibly();
             }
         }
 

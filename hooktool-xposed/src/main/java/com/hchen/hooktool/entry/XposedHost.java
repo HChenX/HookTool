@@ -28,7 +28,9 @@ import com.hchen.hooktool.host.HostEnv;
 import com.hchen.hooktool.log.AndroidLog;
 
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import io.github.libxposed.api.XposedInterfaceWrapper;
 
@@ -41,7 +43,9 @@ import io.github.libxposed.api.XposedInterfaceWrapper;
  */
 final class XposedHost implements HostEnv {
     private static final String TAG = "XposedHost";
+    private static final long RETRY_INTERVAL_NS = TimeUnit.SECONDS.toNanos(30);
     private static final AtomicBoolean sFallbackUsed = new AtomicBoolean(false);
+    private static final AtomicLong sNextRetryNanos = new AtomicLong(0L);
 
     private final XposedInterfaceWrapper mWrapper;
 
@@ -63,14 +67,17 @@ final class XposedHost implements HostEnv {
     public void log(int priority, @NonNull String tag, @NonNull String message,
                     @Nullable Throwable throwable) {
         if (sFallbackUsed.get()) {
-            try {
-                mWrapper.log(priority, tag, message, throwable);
-                sFallbackUsed.set(false);
-                return;
-            } catch (Throwable t) {
-                // 回退路径不能再经 AndroidLog 的 logX，那会重新进入本方法。
-                AndroidLog.output(Log.DEBUG, TAG,
-                    "Xposed log proxy still unavailable, staying on fallback: " + t, null);
+            long now = System.nanoTime();
+            long nextRetry = sNextRetryNanos.get();
+            if (now >= nextRetry && sNextRetryNanos.compareAndSet(nextRetry, now + RETRY_INTERVAL_NS)) {
+                try {
+                    mWrapper.log(priority, tag, message, throwable);
+                    sFallbackUsed.set(false);
+                    sNextRetryNanos.set(0L);
+                    return;
+                } catch (Throwable ignored) {
+                    // 框架日志通道仍不可用，按退避窗口延后重试，避免每条日志都抛异常刷屏。
+                }
             }
             AndroidLog.output(priority, tag, message, throwable);
             return;
@@ -84,6 +91,7 @@ final class XposedHost implements HostEnv {
     }
 
     private static void markFallback(Throwable throwable) {
+        sNextRetryNanos.set(System.nanoTime() + RETRY_INTERVAL_NS);
         if (sFallbackUsed.compareAndSet(false, true)) {
             AndroidLog.output(Log.WARN, TAG,
                 "Xposed log proxy unavailable, falling back to AndroidLog.", throwable);

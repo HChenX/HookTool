@@ -257,4 +257,25 @@ class ModuleEntranceTest {
                 .withHandles(List.<XposedInterface.HookHandle>of(handle))));
         assertEquals(1, handle.unhookCount);
     }
+
+    @Test
+    void hotReloadPreservesMultiPackageClassLoaders() {
+        ClassLoader pkgALoader = new ClassLoader() {
+        };
+        ClassLoader pkgBLoader = new ClassLoader() {
+        };
+        TestEntrance oldEntrance = new TestEntrance();
+        oldEntrance.onPackageLoaded(TestParams.packageLoadedParam("com.example.a", pkgALoader, true));
+        oldEntrance.onPackageLoaded(TestParams.packageLoadedParam("com.example.b", pkgBLoader, false));
+        assertSame(pkgALoader, oldEntrance.getPackageClassLoader("com.example.a"));
+        assertSame(pkgBLoader, oldEntrance.getPackageClassLoader("com.example.b"));
+
+        TestParams.HotReloadingParam reloadingParam = new TestParams.HotReloadingParam();
+        assertTrue(oldEntrance.onHotReloading(reloadingParam));
+
+        TestEntrance newEntrance = new TestEntrance();
+        newEntrance.onHotReloaded(new TestParams.HotReloadedParam(reloadingParam.savedState));
+        assertSame(pkgALoader, newEntrance.getPackageClassLoader("com.example.a"));
+        assertSame(pkgBLoader, newEntrance.getPackageClassLoader("com.example.b"));
+    }
 }

@@ -55,9 +55,14 @@ final class AdditionalFields {
     static Object set(@NonNull Object target, @NonNull String key, @Nullable Object value) {
         Objects.requireNonNull(target, "target must not be null");
         Objects.requireNonNull(key, "key must not be null");
-        ConcurrentHashMap<String, Object> map = FIELDS.computeIfAbsent(target, ConcurrentHashMap::new);
-        Object previous = map.put(key, value == null ? NULL_SENTINEL : value);
-        return unwrap(previous);
+        Object wrapped = value == null ? NULL_SENTINEL : value;
+        Object[] previous = new Object[1];
+        FIELDS.compute(target, existing -> {
+            ConcurrentHashMap<String, Object> map = existing != null ? existing : new ConcurrentHashMap<>();
+            previous[0] = map.put(key, wrapped);
+            return map;
+        });
+        return unwrap(previous[0]);
     }
 
     /**
@@ -87,13 +92,12 @@ final class AdditionalFields {
     static Object remove(@NonNull Object target, @NonNull String key) {
         Objects.requireNonNull(target, "target must not be null");
         Objects.requireNonNull(key, "key must not be null");
-        ConcurrentHashMap<String, Object> map = FIELDS.get(target);
-        if (map == null) return null;
-        Object removed = map.remove(key);
-        if (map.isEmpty()) {
-            FIELDS.remove(target, map);
-        }
-        return unwrap(removed);
+        Object[] removed = new Object[1];
+        FIELDS.computeIfPresent(target, map -> {
+            removed[0] = map.remove(key);
+            return map.isEmpty() ? null : map;
+        });
+        return unwrap(removed[0]);
     }
 
     @Nullable

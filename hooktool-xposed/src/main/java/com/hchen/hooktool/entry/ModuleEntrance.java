@@ -34,6 +34,7 @@ import com.hchen.hooktool.log.AndroidLog;
 import com.hchen.hooktool.reflect.ReflectEnv;
 import com.hchen.hooktool.reflect.Throwables;
 
+import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -54,8 +55,10 @@ import io.github.libxposed.api.XposedModule;
 public abstract class ModuleEntrance extends XposedModule {
     private static final String TAG = "ModuleEntrance";
     private static final String STATE_PACKAGE_NAME = "module_entrance_package";
+    private static final String STATE_PACKAGE_CLASSLOADERS = "module_entrance_package_classloaders";
     private final Set<String> mSkippedPackages = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, ClassLoader> mPackageClassLoaders = new ConcurrentHashMap<>();
+    private final boolean mHookApplicationEnabled = isApplicationCreatedOverridden();
     private volatile String mProcessName = "";
     private volatile String mPackageName = "";
     private volatile HookHandle mHandle;
@@ -289,8 +292,11 @@ public abstract class ModuleEntrance extends XposedModule {
             merged.putAll(moduleState);
             merged.putAll(hookState);
             merged.put(ModuleData.MODULE_HOST_CLASSLOADER, classLoader);
-            // 热更新不会重放包回调，包名随状态传给新代码，否则拒绝策略会拿到空包名。
+            // 热更新不会重放包回调，包名与多包 ClassLoader 映射随状态传给新代码。
             merged.put(STATE_PACKAGE_NAME, mPackageName);
+            if (!mPackageClassLoaders.isEmpty()) {
+                merged.put(STATE_PACKAGE_CLASSLOADERS, new HashMap<>(mPackageClassLoaders));
+            }
 
             param.setSavedInstanceState(merged);
             HookRegistry.clear();
@@ -343,6 +349,16 @@ public abstract class ModuleEntrance extends XposedModule {
                 mPackageName = name;
             }
 
+            mPackageClassLoaders.clear();
+            Object savedLoaders = map.get(STATE_PACKAGE_CLASSLOADERS);
+            if (savedLoaders instanceof Map<?, ?> loaderMap) {
+                for (Map.Entry<?, ?> entry : loaderMap.entrySet()) {
+                    if (entry.getKey() instanceof String pkg && entry.getValue() instanceof ClassLoader pkgLoader) {
+                        mPackageClassLoaders.put(pkg, pkgLoader);
+                    }
+                }
+            }
+
             // 先解除旧 Hook，杜绝与新注册 Hook 的并存双执行窗口。
             unhookAll(oldHandles);
             unhooked = true;
@@ -372,7 +388,19 @@ public abstract class ModuleEntrance extends XposedModule {
         }
     }
 
+    private boolean isApplicationCreatedOverridden() {
+        try {
+            Method method = getClass().getMethod("handleApplicationCreated", Context.class);
+            return method.getDeclaringClass() != ModuleEntrance.class;
+        } catch (NoSuchMethodException e) {
+            return false;
+        }
+    }
+
     private void hookApplication(@NonNull PackageLoadedParam param) {
+        if (!mHookApplicationEnabled) {
+            return;
+        }
         if (param.isFirstPackage()) {
             if (TextUtils.equals(param.getPackageName(), mProcessName)) {
                 if (mHandle != null) {

@@ -39,6 +39,9 @@ import com.hchen.hooktool.reflect.Reflect;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -66,12 +69,15 @@ public final class ResInject {
     private static final int MAX_RES_ID_CACHE_SIZE = 4096;
 
     private static volatile ResourcesLoader sResourcesLoader = null;
+    private static volatile XposedInterface.HookHandle sInjectHandle = null;
     private static final ConcurrentHashMap<String, Pair<ReplacementType, Object>> sReplacements = new ConcurrentHashMap<>();
     /**
-     * 基于 resId 的热路径查找缓存（含负缓存 {@link #MISS_SENTINEL}），避免未命中替换规则时
-     * 每次资源读取都触发 3 次 JNI 名称解析与字符串拼接；规则变更时自动清空。
+     * 按 {@link Resources} 实例弱引用隔离的 {@code resId} 热路径查找缓存（含负缓存 {@link #MISS_SENTINEL}）。
+     * <p>
+     * 在 {@code system_server}、{@code SystemUI} 或多包同进程场景下，不同 {@link Resources} 的
+     * {@code 0x7f......} 资源 ID 会相互重合，必须按 {@link Resources} 身份隔离；规则变更时整体清空。
      */
-    private static final ConcurrentHashMap<Integer, Object> sResIdCache = new ConcurrentHashMap<>();
+    private static final ScopedResIdCache sResIdCache = new ScopedResIdCache(MAX_RES_ID_CACHE_SIZE);
     private static final CopyOnWriteArrayList<XposedInterface.HookHandle> sReplacementHandles = new CopyOnWriteArrayList<>();
     private static final AtomicBoolean sIsInjected = new AtomicBoolean(false);
     private static final AtomicBoolean sIsHooked = new AtomicBoolean(false);
@@ -101,8 +107,15 @@ public final class ResInject {
             if (sReplacements.isEmpty()) return;
             String methodName = null;
             try {
-                methodName = getExecutable().getName();
-                Object value = getResourceReplacement((Method) getExecutable(), (Resources) getThisObject(), getArgs());
+                Resources res = (Resources) getThisObject();
+                if (res == null) return;
+                int resId = (int) getArg(0);
+                Pair<ReplacementType, Object> replacement = findReplacement(res, resId);
+                if (replacement == null) return;
+
+                Method method = (Method) getExecutable();
+                methodName = method.getName();
+                Object value = resolveResourceReplacement(method, res, replacement, this);
                 if (value != null) {
                     if ("getDimensionPixelOffset".equals(methodName) || "getDimensionPixelSize".equals(methodName)) {
                         if (value instanceof Float) value = Math.round((Float) value);
@@ -123,6 +136,7 @@ public final class ResInject {
             try {
                 int rawIndex = (int) getArg(0);
                 Object target = getThisObject();
+                if (target == null) return;
                 Field dataField = sTypedArrayDataField;
                 int[] data = (int[]) (dataField != null
                     ? Reflect.getObjectField(dataField, target)
@@ -135,18 +149,17 @@ public final class ResInject {
                 int type = data[index + sStyleType];
                 int id = data[index + sStyleResourceId];
                 if (type != TypedValue.TYPE_NULL /* 数据非空 */ && id != 0 /* 储存的是资源 */) {
-                    methodName = getExecutable().getName();
                     Field resourcesField = sTypedArrayResourcesField;
                     Resources resources = (Resources) (resourcesField != null
                         ? Reflect.getObjectField(resourcesField, target)
                         : Reflect.getObjectField(target, "mResources"));
                     if (resources == null) return;
-                    Field themeField = sTypedArrayThemeField;
-                    Resources.Theme theme = (Resources.Theme) (themeField != null
-                        ? Reflect.getObjectField(themeField, target)
-                        : Reflect.getObjectField(target, "mTheme"));
 
-                    Object value = getTypedArrayReplacement(resources, theme, id, methodName, getArgs());
+                    Pair<ReplacementType, Object> replacement = findReplacement(resources, id);
+                    if (replacement == null) return;
+
+                    methodName = getExecutable().getName();
+                    Object value = resolveTypedArrayReplacement(resources, target, replacement, methodName, this);
                     if (value != null) {
                         if (
                             "getDimensionPixelOffset".equals(methodName) ||
@@ -205,7 +218,7 @@ public final class ResInject {
                 }
             }
 
-            hookResourcesKeyConstructor(Reflect.findClass("android.content.res.ResourcesKey"));
+            sInjectHandle = hookResourcesKeyConstructor(Reflect.findClass("android.content.res.ResourcesKey"));
             sIsInjected.set(true);
         }
     }
@@ -218,9 +231,11 @@ public final class ResInject {
      * {@code declaredConstructors}，要求唯一一个包含 {@code ResourcesLoader[]} 的构造器。
      *
      * @param resourcesKeyClass {@code ResourcesKey} 类
+     * @return 构造器 Hook 句柄
      * @throws IllegalStateException 找不到唯一包含 {@code ResourcesLoader[]} 的构造器时抛出
      */
-    private static void hookResourcesKeyConstructor(@NonNull Class<?> resourcesKeyClass) {
+    @NonNull
+    private static XposedInterface.HookHandle hookResourcesKeyConstructor(@NonNull Class<?> resourcesKeyClass) {
         Constructor<?> constructor = findResourcesKeyConstructor(resourcesKeyClass);
         int loaderIndex = resourcesLoaderParameterIndex(constructor.getParameterTypes());
         if (loaderIndex < 0) {
@@ -229,7 +244,7 @@ public final class ResInject {
         }
 
         final int index = loaderIndex;
-        Hook.hook(constructor, new AbsHook() {
+        return Hook.hook(constructor, new AbsHook() {
             @Override
             public void before() {
                 ResourcesLoader[] loader = (ResourcesLoader[]) getArg(index);
@@ -432,16 +447,26 @@ public final class ResInject {
     }
 
     /**
-     * 卸载已安装的资源替换 Hook 并清空规则与缓存；之后再次注册规则时会重新安装。
+     * 卸载已安装的资源替换与资源注入 Hook 并清空规则与缓存；之后需重新调用 {@link #injectModuleRes()} 再注册规则。
      */
     public static void unhook() {
         synchronized (LIFECYCLE_LOCK) {
             clearReplacements();
             unhookHandles(sReplacementHandles);
             sReplacementHandles.clear();
+            XposedInterface.HookHandle injectHandle = sInjectHandle;
+            sInjectHandle = null;
+            if (injectHandle != null) {
+                try {
+                    injectHandle.unhook();
+                } catch (Throwable e) {
+                    AndroidLog.logW(TAG, "Failed to unhook ResourcesKey constructor handle.", e);
+                }
+            }
             sTypedArrayInvokers.clear();
             sResourceInvokers.clear();
             sIsHooked.set(false);
+            sIsInjected.set(false);
         }
     }
 
@@ -549,7 +574,7 @@ public final class ResInject {
     @SuppressWarnings("unchecked")
     @Nullable
     private static Pair<ReplacementType, Object> findReplacement(@NonNull Resources res, int resId) {
-        Object cached = sResIdCache.get(resId);
+        Object cached = sResIdCache.get(res, resId);
         if (cached != null) {
             return cached == MISS_SENTINEL ? null : (Pair<ReplacementType, Object>) cached;
         }
@@ -569,9 +594,7 @@ public final class ResInject {
         Pair<ReplacementType, Object> found = (packageName == null || resType == null || resName == null)
             ? null
             : findReplacement(sReplacements, packageName, resType, resName);
-        if (sResIdCache.size() < MAX_RES_ID_CACHE_SIZE) {
-            sResIdCache.put(resId, found != null ? found : MISS_SENTINEL);
-        }
+        sResIdCache.put(res, resId, found != null ? found : MISS_SENTINEL);
         return found;
     }
 
@@ -675,88 +698,210 @@ public final class ResInject {
     }
 
     /**
-     * 执行 {@link Resources} 级别的资源替换逻辑。
-     * <p>
-     * 按规则类型分别返回对象值、密度换算值，或以替换后的资源 ID 调用原方法的结果。
-     *
-     * @param method 被 hook 的原始方法
-     * @param res    {@link Resources} 实例
-     * @param params 方法参数；第一个元素为资源 ID
-     * @return 替换后的值；无匹配规则时返回 {@code null}
+     * 执行 {@link Resources} 级别的资源替换逻辑（仅在命中规则后调用）。
      */
     @Nullable
-    private static Object getResourceReplacement(@NonNull Method method, @NonNull Resources res, @NonNull Object[] params) {
-        Pair<ReplacementType, Object> replacement = findReplacement(res, (int) params[0]);
-        if (replacement == null) return null;
-
-        switch (replacement.first) {
-            case OBJECT -> {
-                return replacement.second;
-            }
-            case DENSITY -> {
-                return (Float) replacement.second * res.getDisplayMetrics().density;
-            }
+    private static Object resolveResourceReplacement(@NonNull Method method,
+                                                     @NonNull Resources res,
+                                                     @NonNull Pair<ReplacementType, Object> replacement,
+                                                     @NonNull AbsHook hook) {
+        return switch (replacement.first) {
+            case OBJECT -> replacement.second;
+            case DENSITY -> (Float) replacement.second * res.getDisplayMetrics().density;
             case ID -> {
                 try {
+                    Object[] params = hook.getArgs();
                     params[0] = replacement.second;
                     XposedInterface.Invoker<?, Method> invoker = sResourceInvokers.computeIfAbsent(method,
                         m -> HookInterop.getMethodInvoker(m).setType(XposedInterface.Invoker.Type.ORIGIN));
-                    return invoker.invoke(res, params);
+                    yield invoker.invoke(res, params);
                 } catch (InvocationTargetException | IllegalAccessException e) {
                     throw new IllegalStateException(e);
                 }
             }
-        }
-        return null;
+        };
     }
 
     /**
-     * 执行 {@link TypedArray} 级别的资源替换逻辑。
-     * <p>
-     * {@code ID} 类型替换会按被 hook 的方法名分发到对应的 {@link Resources} API，以保证返回类型一致。
-     *
-     * @param res        {@link Resources} 实例
-     * @param theme      当前主题，可能为 {@code null}
-     * @param id         从 {@link TypedArray} 的 {@code mData} 数组中提取的原始资源 ID
-     * @param methodName 被 hook 的方法名称
-     * @param params     原始方法参数
-     * @return 替换后的值；无匹配规则时返回 {@code null}
+     * 执行 {@link TypedArray} 级别的资源替换逻辑（仅在命中规则后调用）。
      */
     @Nullable
-    private static Object getTypedArrayReplacement(@NonNull Resources res, @Nullable Resources.Theme theme, int id, @NonNull String methodName, @NonNull Object[] params) {
-        Pair<ReplacementType, Object> replacement = findReplacement(res, id);
-        if (replacement == null) return null;
-
-        switch (replacement.first) {
-            case OBJECT -> {
-                return replacement.second;
-            }
-            case DENSITY -> {
-                return (Float) replacement.second * res.getDisplayMetrics().density;
-            }
+    private static Object resolveTypedArrayReplacement(@NonNull Resources res,
+                                                       @NonNull Object typedArray,
+                                                       @NonNull Pair<ReplacementType, Object> replacement,
+                                                       @NonNull String methodName,
+                                                       @NonNull AbsHook hook) {
+        return switch (replacement.first) {
+            case OBJECT -> replacement.second;
+            case DENSITY -> (Float) replacement.second * res.getDisplayMetrics().density;
             case ID -> {
                 try {
-                    Object result;
                     Class<?> resClass = res.getClass();
                     int resId = (int) replacement.second;
                     XposedInterface.Invoker<?, Method> invoker = getTypedArrayInvoker(resClass, methodName);
-                    if (invoker == null) return null;
-                    switch (methodName) {
+                    if (invoker == null) yield null;
+                    yield switch (methodName) {
                         case "getBoolean", "getFloat", "getInteger", "getString", "getText",
                              "getFont", "getDimension", "getDimensionPixelOffset",
-                             "getDimensionPixelSize" -> result = invoker.invoke(res, resId);
-                        case "getColor", "getColorStateList" -> result = invoker.invoke(res, resId, theme);
-                        case "getDrawableForDensity" -> result = invoker.invoke(res, resId, params[1], theme);
-                        case "getLayoutDimension", "getInt" -> result = invoker.invoke(res, resId);
-                        case "getFraction" -> result = invoker.invoke(res, resId, params[1], params[2]);
-                        default -> result = null;
-                    }
-                    return result;
+                             "getDimensionPixelSize", "getLayoutDimension", "getInt" ->
+                            invoker.invoke(res, resId);
+                        case "getColor", "getColorStateList" -> {
+                            Field themeField = sTypedArrayThemeField;
+                            Resources.Theme theme = (Resources.Theme) (themeField != null
+                                ? Reflect.getObjectField(themeField, typedArray)
+                                : Reflect.getObjectField(typedArray, "mTheme"));
+                            yield invoker.invoke(res, resId, theme);
+                        }
+                        case "getDrawableForDensity" -> {
+                            Field themeField = sTypedArrayThemeField;
+                            Resources.Theme theme = (Resources.Theme) (themeField != null
+                                ? Reflect.getObjectField(themeField, typedArray)
+                                : Reflect.getObjectField(typedArray, "mTheme"));
+                            yield invoker.invoke(res, resId, hook.getArg(1), theme);
+                        }
+                        case "getFraction" ->
+                            invoker.invoke(res, resId, hook.getArg(1), hook.getArg(2));
+                        default -> null;
+                    };
                 } catch (InvocationTargetException | IllegalAccessException e) {
                     throw new IllegalStateException(e);
                 }
             }
+        };
+    }
+
+    /**
+     * 按宿主对象身份（{@code ==}）弱引用隔离的二级 {@code resId} 缓存。
+     * <p>
+     * 读路径无锁；外层宿主对象被回收后通过 {@link ReferenceQueue} 惰性清理，避免泄漏。
+     */
+    static final class ScopedResIdCache {
+        private final int mMaxEntriesPerScope;
+        private final ConcurrentHashMap<ScopeKey, ConcurrentHashMap<Integer, Object>> mScopes =
+            new ConcurrentHashMap<>();
+        private final ReferenceQueue<Object> mQueue = new ReferenceQueue<>();
+
+        ScopedResIdCache(int maxEntriesPerScope) {
+            mMaxEntriesPerScope = Math.max(1, maxEntriesPerScope);
         }
-        return null;
+
+        @Nullable
+        Object get(@NonNull Object scope, int resId) {
+            ConcurrentHashMap<Integer, Object> map = mScopes.get(new ProbeScopeKey(scope));
+            return map == null ? null : map.get(resId);
+        }
+
+        void put(@NonNull Object scope, int resId, @NonNull Object value) {
+            ConcurrentHashMap<Integer, Object> map = mScopes.get(new ProbeScopeKey(scope));
+            if (map == null) {
+                expungeStaleEntries();
+                ConcurrentHashMap<Integer, Object> created = new ConcurrentHashMap<>();
+                ConcurrentHashMap<Integer, Object> raced =
+                    mScopes.putIfAbsent(new WeakScopeKey(scope, mQueue), created);
+                map = raced != null ? raced : created;
+            }
+            if (map.size() < mMaxEntriesPerScope) {
+                map.put(resId, value);
+            }
+        }
+
+        void clear() {
+            mScopes.clear();
+            while (mQueue.poll() != null) {
+                // drain queue
+            }
+        }
+
+        int scopeCount() {
+            expungeStaleEntries();
+            int count = 0;
+            for (ScopeKey key : mScopes.keySet()) {
+                if (key.referent() != null) {
+                    count++;
+                } else {
+                    mScopes.remove(key);
+                }
+            }
+            return count;
+        }
+
+        private void expungeStaleEntries() {
+            Reference<?> ref;
+            while ((ref = mQueue.poll()) != null) {
+                mScopes.remove(ref);
+            }
+        }
+
+        private interface ScopeKey {
+            @Nullable
+            Object referent();
+
+            int identityHash();
+        }
+
+        private static final class ProbeScopeKey implements ScopeKey {
+            private final Object mReferent;
+            private final int mHash;
+
+            ProbeScopeKey(@NonNull Object referent) {
+                mReferent = referent;
+                mHash = System.identityHashCode(referent);
+            }
+
+            @Override
+            public Object referent() {
+                return mReferent;
+            }
+
+            @Override
+            public int identityHash() {
+                return mHash;
+            }
+
+            @Override
+            public int hashCode() {
+                return mHash;
+            }
+
+            @Override
+            public boolean equals(Object obj) {
+                if (this == obj) return true;
+                if (!(obj instanceof ScopeKey other)) return false;
+                return mHash == other.identityHash() && mReferent == other.referent();
+            }
+        }
+
+        private static final class WeakScopeKey extends WeakReference<Object> implements ScopeKey {
+            private final int mHash;
+
+            WeakScopeKey(@NonNull Object referent, @NonNull ReferenceQueue<Object> queue) {
+                super(referent, queue);
+                mHash = System.identityHashCode(referent);
+            }
+
+            @Override
+            public Object referent() {
+                return get();
+            }
+
+            @Override
+            public int identityHash() {
+                return mHash;
+            }
+
+            @Override
+            public int hashCode() {
+                return mHash;
+            }
+
+            @Override
+            public boolean equals(Object obj) {
+                if (this == obj) return true;
+                if (!(obj instanceof ScopeKey other)) return false;
+                if (mHash != other.identityHash()) return false;
+                Object self = get();
+                return self != null && self == other.referent();
+            }
+        }
     }
 }

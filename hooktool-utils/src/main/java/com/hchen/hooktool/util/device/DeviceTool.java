@@ -463,7 +463,8 @@ public final class DeviceTool {
     private static boolean isPadBySize(@NonNull Context context) {
         Object service = context.getSystemService(Context.WINDOW_SERVICE);
         if (!(service instanceof WindowManager windowManager)) return false;
-        Rect bounds = windowManager.getCurrentWindowMetrics().getBounds();
+        // 使用最大窗口尺寸而非当前窗口尺寸，避免平板分屏或小窗模式下误判为非平板。
+        Rect bounds = windowManager.getMaximumWindowMetrics().getBounds();
         DisplayMetrics dm = context.getResources().getDisplayMetrics();
         // xdpi/ydpi 为 0 时（异常 ROM）避免除零产生 Infinity 误判平板。
         if (dm.xdpi == 0f || dm.ydpi == 0f) return false;

@@ -26,6 +26,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /**
  * 基于对象身份（{@code ==} 与 {@link System#identityHashCode(Object)}）的并发弱键映射。
@@ -56,6 +57,26 @@ final class WeakIdentityMap<K, V> {
         V created = factory.get();
         V raced = mMap.putIfAbsent(weakKey, created);
         return raced != null ? raced : created;
+    }
+
+    V compute(K key, UnaryOperator<V> remappingFunction) {
+        Objects.requireNonNull(key, "key must not be null");
+        Objects.requireNonNull(remappingFunction, "remappingFunction must not be null");
+        expungeStaleEntries();
+        boolean[] ran = new boolean[1];
+        V existing = mMap.computeIfPresent(new ProbeKey(key), (k, v) -> {
+            ran[0] = true;
+            return remappingFunction.apply(v);
+        });
+        if (ran[0]) return existing;
+        return mMap.compute(new WeakKey<>(key, mQueue), (k, v) -> remappingFunction.apply(v));
+    }
+
+    V computeIfPresent(K key, UnaryOperator<V> remappingFunction) {
+        Objects.requireNonNull(key, "key must not be null");
+        Objects.requireNonNull(remappingFunction, "remappingFunction must not be null");
+        expungeStaleEntries();
+        return mMap.computeIfPresent(new ProbeKey(key), (k, v) -> remappingFunction.apply(v));
     }
 
     V remove(K key) {

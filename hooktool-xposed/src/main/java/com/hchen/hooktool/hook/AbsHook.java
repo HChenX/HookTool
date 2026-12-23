@@ -60,13 +60,13 @@ public abstract class AbsHook {
     /**
      * 声明类的全限定类名，热重载时用作 {@code mThisObject} 的存储键。
      */
-    String mKey;
+    volatile String mKey;
     /**
      * 当前钩子是否绑定到至少一个实例（非静态）方法。
      * <p>
      * 同一个钩子实例可能同时挂到同一类的静态与实例重载上，不能用某一次安装的静态性代表整个钩子的语义。
      */
-    boolean mHasInstanceMethod;
+    volatile boolean mHasInstanceMethod;
     /**
      * 最近一次拦截的宿主对象，仅供热重载保存使用；并发或嵌套拦截时只保留最后一次写入。
      * <p>
@@ -365,10 +365,8 @@ public abstract class AbsHook {
     @Nullable
     public final Object getArg(int index) throws IndexOutOfBoundsException, ClassCastException {
         CallState state = getState();
-        if (state.args == null) {
-            state.args = state.originalChain.getArgs().toArray(new Object[0]);
-        }
-        return state.args[index];
+        // 未修改参数时直接走 originalChain.getArg(index)，避免热路径上分配 List 与数组副本。
+        return state.args != null ? state.args[index] : state.originalChain.getArg(index);
     }
 
     /**
@@ -608,6 +606,7 @@ public abstract class AbsHook {
             }
         } finally {
             mHandles.clear();
+            HookRegistry.unregister(this);
         }
     }
 

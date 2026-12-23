@@ -53,7 +53,7 @@ class AbsHookTest {
 
     // ------------------------------ framework fakes ------------------------------
 
-    static final class FakeChain implements XposedInterface.Chain {
+    static class FakeChain implements XposedInterface.Chain {
         private final Executable mExecutable;
         private Object mThisObject;
         private Object[] mArgs;
@@ -461,6 +461,42 @@ class AbsHookTest {
         };
         assertThrows(IllegalStateException.class, hook::unhook);
         assertEquals(0, hook.getHookHandles().length);
+    }
+
+    @Test
+    void unhookUnregistersFromHookRegistry() throws NoSuchMethodException {
+        AbsHook hook = new AbsHook() {
+        };
+        install(hook);
+        assertTrue(HookRegistry.getActiveHooks().contains(hook));
+
+        hook.unhook();
+        assertTrue(!HookRegistry.getActiveHooks().contains(hook));
+        assertEquals(0, hook.getHookHandles().length);
+    }
+
+    @Test
+    void getArgDoesNotAllocateArgsListWhenUnmodified() throws Throwable {
+        final int[] getArgsCalls = {0};
+        FakeChain chain = new FakeChain(targetMethod(), this, "direct") {
+            @Override
+            public List<Object> getArgs() {
+                getArgsCalls[0]++;
+                return super.getArgs();
+            }
+        };
+        final Object[] observed = new Object[1];
+        AbsHook hook = new AbsHook() {
+            @Override
+            public void before() {
+                observed[0] = getArg(0);
+            }
+        };
+        FakeBuilder builder = install(hook);
+        builder.hooker.intercept(chain);
+
+        assertEquals("direct", observed[0]);
+        assertEquals(0, getArgsCalls[0], "Read-only getArg() must not call Chain.getArgs()");
     }
 
     @Test
