@@ -18,6 +18,9 @@
  */
 package com.hchen.hooktool.reflect;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
 import java.util.HashMap;
 import java.util.WeakHashMap;
 
@@ -25,6 +28,8 @@ import java.util.WeakHashMap;
  * 附加字段存储。
  * <p>
  * 用于在不修改类定义的前提下为对象附加额外字段；键按 {@code equals} 匹配，重写 equals 的对象（如 String、Uri）会被视为同一个目标；值若直接或间接引用键，该条目不会被回收，需要调用方自行调用 {@link #remove(Object, String)}。
+ * <p>
+ * 所有读写都在 {@code FIELDS} 的监视器下完成，保证线程安全；键被回收后由 {@link WeakHashMap} 自动清理。
  *
  * @author 焕晨HChen
  */
@@ -42,7 +47,8 @@ final class AdditionalFields {
      * @param value  字段值
      * @return 该键原有的值
      */
-    static Object set(Object target, String key, Object value) {
+    @Nullable
+    static Object set(@NonNull Object target, @NonNull String key, @Nullable Object value) {
         synchronized (FIELDS) {
             HashMap<String, Object> map = FIELDS.computeIfAbsent(target, k -> new HashMap<>());
             return map.put(key, value);
@@ -56,7 +62,8 @@ final class AdditionalFields {
      * @param key    字段键
      * @return 字段值，不存在时返回 null
      */
-    static Object get(Object target, String key) {
+    @Nullable
+    static Object get(@NonNull Object target, @NonNull String key) {
         synchronized (FIELDS) {
             HashMap<String, Object> map = FIELDS.get(target);
             if (map == null) return null;
@@ -71,7 +78,8 @@ final class AdditionalFields {
      * @param key    字段键
      * @return 被移除的值，不存在时返回 null
      */
-    static Object remove(Object target, String key) {
+    @Nullable
+    static Object remove(@NonNull Object target, @NonNull String key) {
         synchronized (FIELDS) {
             HashMap<String, Object> map = FIELDS.get(target);
             if (map == null) return null;

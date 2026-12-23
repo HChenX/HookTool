@@ -18,8 +18,8 @@
  */
 package com.hchen.app.hook;
 
-import com.hchen.app.demo.Target;
 import com.hchen.hooktool.hook.AbsHook;
+import com.hchen.hooktool.hook.Hook;
 import com.hchen.hooktool.hook.chain.ChainTool;
 import com.hchen.hooktool.log.AndroidLog;
 import com.hchen.hooktool.reflect.Reflect;
@@ -34,18 +34,14 @@ import java.util.List;
  */
 public final class ChainHooks implements DemoHook {
     private static final String TAG = "ChainHooks";
+    private static final String TARGET = "com.hchen.app.demo.Target";
     private final List<AbsHook> mHooks = new ArrayList<>();
 
     @Override
     public void install() {
-        AbsHook secretHook = new AbsHook() {
-            @Override
-            public void after() {
-                setResult("hooked-secret");
-            }
-        };
+        AbsHook secretHook = Hook.returnResult("hooked-secret");
         mHooks.add(secretHook);
-        ChainTool.buildChain(Target.class)
+        ChainTool.buildChain(TARGET)
             .findMethod("getSecret")
             .hook(secretHook);
 
@@ -56,7 +52,7 @@ public final class ChainHooks implements DemoHook {
             }
         };
         mHooks.add(constructorHook);
-        ChainTool.buildChain(Target.class)
+        ChainTool.buildChain(TARGET)
             .findConstructor(String.class)
             .ignoreThrow()
             .hook(constructorHook);
@@ -68,8 +64,8 @@ public final class ChainHooks implements DemoHook {
             }
         };
         mHooks.add(executableHook);
-        ChainTool.buildChain(Target.class)
-            .withExecutable(Reflect.findMethodExact(Target.class, "add", int.class, int.class))
+        ChainTool.buildChain(TARGET)
+            .withExecutable(Reflect.findMethodExact(TARGET, null, "add", int.class, int.class))
             .hook(executableHook);
     }
 

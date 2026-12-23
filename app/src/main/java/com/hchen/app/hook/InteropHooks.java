@@ -21,7 +21,6 @@ package com.hchen.app.hook;
 import com.hchen.app.demo.Target;
 import com.hchen.hooktool.hook.HookInterop;
 import com.hchen.hooktool.log.AndroidLog;
-import com.hchen.hooktool.reflect.Reflect;
 
 import java.lang.reflect.Method;
 
@@ -43,13 +42,16 @@ public final class InteropHooks {
      */
     public static void run() {
         try {
-            Method method = Reflect.findMethodExact(Target.class, "greet", String.class);
-            XposedInterface.Invoker<?, Method> invoker = HookInterop.getMethodInvoker(method);
+            XposedInterface.Invoker<?, Method> invoker =
+                HookInterop.getMethodInvoker(Target.class, "greet", String.class);
             invoker.setType(XposedInterface.Invoker.Type.ORIGIN);
-            Object result = invoker.invoke(new Target(), "origin");
-            AndroidLog.logD(TAG, "原方法返回值: " + result);
+            AndroidLog.logD(TAG, "原方法返回值: " + invoker.invoke(new Target(), "origin"));
 
-            HookInterop.deoptimize(method);
+            XposedInterface.CtorInvoker<Target> ctorInvoker =
+                HookInterop.getConstructorInvoker(Target.class, String.class);
+            AndroidLog.logD(TAG, "构造实例: " + ctorInvoker.newInstance("origin"));
+
+            HookInterop.deoptimizeMethod(Target.class, "greet", String.class);
             AndroidLog.logD(TAG, "去优化完成");
         } catch (Throwable throwable) {
             AndroidLog.logE(TAG, "调用器示例执行失败", throwable);

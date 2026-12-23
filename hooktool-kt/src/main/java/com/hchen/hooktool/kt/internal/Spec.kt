@@ -24,6 +24,7 @@ import com.hchen.hooktool.kt.MissingPolicy
 import com.hchen.hooktool.kt.ProceedScope
 import com.hchen.hooktool.kt.ThrowScope
 
+import java.lang.reflect.Executable
 import java.lang.reflect.Method
 
 /**
@@ -37,6 +38,7 @@ internal enum class MemberKind {
     CLINIT,
     ALL_METHODS,
     PREDICATE_METHODS,
+    EXECUTABLE,
 }
 
 /**
@@ -50,6 +52,7 @@ internal class MemberSpec(
     val paramTokens: Array<out Any>,
     val predicate: ((Method) -> Boolean)?,
     val label: String,
+    val executable: Executable? = null,
 ) {
     var optional: Boolean = false
     var before: (BeforeScope.() -> Unit)? = null
@@ -70,9 +73,27 @@ internal class ClassSpec(
     val targetName: String?,
     val targetClass: Class<*>?,
     val loader: ClassLoader?,
+    val executable: Executable? = null,
 ) {
     var missingPolicy: MissingPolicy = MissingPolicy.STRICT
+    var groupId: String? = null
     val members = mutableListOf<MemberSpec>()
     var onReloading: ((MutableMap<String, Any?>) -> Unit)? = null
     var onReloaded: ((Map<String, Any?>) -> Unit)? = null
+}
+
+/**
+ * 生成已解析可执行对象的签名描述。
+ *
+ * @param executable 方法或构造函数
+ * @return 形如 `com.example.Target#run(java.lang.String)` 的稳定描述
+ */
+internal fun executableSignature(executable: Executable): String {
+    val owner = executable.declaringClass.name
+    val params = executable.parameterTypes.joinToString(",") { it.name }
+    return if (executable is java.lang.reflect.Constructor<*>) {
+        "$owner.<init>($params)"
+    } else {
+        "$owner#${executable.name}($params)"
+    }
 }

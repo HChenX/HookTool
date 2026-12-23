@@ -96,4 +96,34 @@ class MemberScope internal constructor(private val member: MemberSpec) {
     fun optional() {
         member.optional = true
     }
+
+    /**
+     * 一行式跳过原方法并返回指定值，等价于 `before { skipWith(value) }`。
+     * <p>
+     * 原方法与 `after` 均不会执行。
+     *
+     * @param value 返回给调用方的值
+     */
+    fun returnResult(value: Any?) {
+        member.before = { skipWith(value) }
+    }
+
+    /**
+     * 一行式跳过原方法并返回 null，等价于 `before { skip() }`。
+     * <p>
+     * 原方法与 `after` 均不会执行。
+     */
+    fun doNothing() {
+        member.before = { skip() }
+    }
+
+    /**
+     * 一行式修改 `before` 阶段的参数，等价于 `before { setArg(index, value) }`。
+     *
+     * @param index 参数下标
+     * @param value 新的参数值
+     */
+    fun replaceArg(index: Int, value: Any?) {
+        member.before = { setArg(index, value) }
+    }
 }

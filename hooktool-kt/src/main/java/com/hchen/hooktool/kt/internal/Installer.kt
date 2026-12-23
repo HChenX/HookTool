@@ -27,7 +27,6 @@ import com.hchen.hooktool.reflect.Reflect
 import com.hchen.hooktool.reflect.ReflectException
 
 import java.lang.reflect.Executable
-import java.util.concurrent.atomic.AtomicInteger
 
 import kotlin.reflect.KClass
 
@@ -38,7 +37,6 @@ import kotlin.reflect.KClass
  */
 internal object Installer {
     private const val TAG = "HookDsl"
-    private val counter = AtomicInteger()
 
     /**
      * 安装一个类声明。
@@ -47,7 +45,8 @@ internal object Installer {
      * @return 整个代码块的句柄
      */
     fun install(spec: ClassSpec): HookGroup {
-        val group = HookGroup("g${counter.incrementAndGet()}")
+        val groupId = spec.groupId ?: GroupIds.allocate(GroupIds.defaultId(spec))
+        val group = HookGroup(groupId, autoId = spec.groupId == null)
         group.setReloadHandlers(spec.onReloading, spec.onReloaded)
         try {
             installMembers(spec, group)
@@ -67,7 +66,9 @@ internal object Installer {
      */
     private fun installMembers(spec: ClassSpec, group: HookGroup) {
         val clazz = try {
-            spec.targetClass ?: Reflect.findClass(spec.targetName!!, spec.loader)
+            spec.targetClass
+                ?: spec.executable?.declaringClass
+                ?: Reflect.findClass(spec.targetName!!, spec.loader)
         } catch (error: ReflectException) {
             if (spec.missingPolicy == MissingPolicy.STRICT) throw error
             if (spec.missingPolicy == MissingPolicy.REPORT) {
@@ -174,6 +175,14 @@ internal object Installer {
             }
 
             MemberKind.CLINIT -> emptyList()
+
+            MemberKind.EXECUTABLE -> listOf(
+                member.executable ?: throw ReflectException(
+                    ReflectException.Kind.OTHER,
+                    member.label,
+                    "Executable member has no Executable instance.",
+                )
+            )
         }
     }
 

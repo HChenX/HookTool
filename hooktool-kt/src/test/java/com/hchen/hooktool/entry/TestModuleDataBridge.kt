@@ -16,20 +16,16 @@
  *
  * Copyright (C) 2024–2026 HChenX
  */
-package com.hchen.hooktool.result;
+package com.hchen.hooktool.entry
+
+import io.github.libxposed.api.XposedInterfaceWrapper
 
 /**
- * 可抛出异常的结果供应接口。
- *
- * @param <R> 结果类型
- * @author 焕晨HChen
+ * 测试专用桥接：ModuleData.setWrapper 为包级可见，放在同包中调用。
  */
-public interface IDecomposer<R> {
-    /**
-     * 计算并返回结果。
-     *
-     * @return 计算结果
-     * @throws Throwable 计算失败时抛出
-     */
-    R get() throws Throwable;
+object TestModuleDataBridge {
+    @JvmStatic
+    fun setWrapper(wrapper: XposedInterfaceWrapper) {
+        ModuleData.setWrapper(wrapper)
+    }
 }

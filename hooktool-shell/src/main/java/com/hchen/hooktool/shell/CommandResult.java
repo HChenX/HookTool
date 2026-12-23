@@ -18,8 +18,6 @@
  */
 package com.hchen.hooktool.shell;
 
-import android.text.TextUtils;
-
 import androidx.annotation.NonNull;
 
 import java.util.Arrays;
@@ -54,7 +52,7 @@ public record CommandResult(@NonNull String command, @NonNull String exitCode,
      * @return 当退出码为 {@code "0"} 时返回 {@code true}，否则返回 {@code false}
      */
     public boolean isSuccess() {
-        return TextUtils.equals("0", exitCode);
+        return "0".equals(exitCode);
     }
 
     @Override

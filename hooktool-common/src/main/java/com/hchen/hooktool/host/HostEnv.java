@@ -26,7 +26,11 @@ import androidx.annotation.Nullable;
 /**
  * 宿主环境接口。
  * <p>
- * 由框架模块实现并注入，未注入时使用空实现。
+ * common 层的通用宿主抽象：由宿主实现（例如 hooktool-xposed 的 XposedHost）并通过
+ * {@link Host#set(HostEnv)} 注入，业务代码通过 {@link Host#get()} 使用；未注入时使用空实现。
+ * <p>
+ * 注意与 hooktool-xposed 的 {@code com.hchen.hooktool.entry.ModuleData} 区分：ModuleData 是
+ * Xposed 框架内部运行数据（wrapper、classLoader 等），不是本接口的替代入口，业务侧不要直接依赖。
  *
  * @author 焕晨HChen
  */

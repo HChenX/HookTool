@@ -18,14 +18,15 @@
  */
 package com.hchen.hooktool.reflect;
 
-import java.lang.ref.WeakReference;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 按类加载器隔离的类缓存。
  * <p>
+ * 外层以类加载器为弱键、内层以类名为键；类加载器被回收后条目会被自动清理，不会累积死键。
  * 仅缓存查找成功的结果。
  *
  * @author 焕晨HChen
@@ -45,31 +46,15 @@ final class ClassCache {
         PRIMITIVES.put("void", void.class);
     }
 
-    private static final ConcurrentHashMap<CacheKey, WeakReference<Class<?>>> CACHE =
+    /** 以类加载器为弱键的二级缓存：loader -> (className -> 缓存项)。 */
+    private static final Map<ClassLoader, ConcurrentHashMap<String, MemberCache.Slot<Class<?>>>> CACHE =
+        new WeakHashMap<>();
+
+    /** bootstrap 类（getClassLoader() == null）没有类加载器键，按类名全局缓存。 */
+    private static final ConcurrentHashMap<String, MemberCache.Slot<Class<?>>> BOOTSTRAP =
         new ConcurrentHashMap<>();
 
     private ClassCache() {
-    }
-
-    private static final class CacheKey {
-        private final int loaderId;
-        private final String className;
-
-        private CacheKey(int loaderId, String className) {
-            this.loaderId = loaderId;
-            this.className = className;
-        }
-
-        @Override
-        public boolean equals(Object object) {
-            if (!(object instanceof CacheKey other)) return false;
-            return loaderId == other.loaderId && className.equals(other.className);
-        }
-
-        @Override
-        public int hashCode() {
-            return 31 * loaderId + className.hashCode();
-        }
     }
 
     /**
@@ -81,18 +66,21 @@ final class ClassCache {
      * @throws ReflectException 类不存在时抛出
      */
     static Class<?> find(String className, ClassLoader classLoader) {
+        Class<?> bootstrap = getCached(BOOTSTRAP, className);
+        if (bootstrap != null) return bootstrap;
+
         ClassLoader loader = classLoader != null ? classLoader : ReflectEnv.defaultClassLoader();
-        CacheKey key = new CacheKey(System.identityHashCode(loader), className);
-        WeakReference<Class<?>> cached = CACHE.get(key);
-        if (cached != null) {
-            Class<?> value = cached.get();
-            // 由 bootstrap 加载的类不记录加载器，任何请求加载器解析到的都是同一个类。
-            if (value != null && (value.getClassLoader() == null || value.getClassLoader() == loader)) {
-                return value;
-            }
-        }
+        ConcurrentHashMap<String, MemberCache.Slot<Class<?>>> cache = mapFor(loader);
+        Class<?> value = getCached(cache, className);
+        if (value != null) return value;
+
         Class<?> clazz = doFindClass(className, loader);
-        CACHE.put(key, new WeakReference<>(clazz));
+        if (clazz.getClassLoader() == null) {
+            // bootstrap 类与加载器无关，统一放在全局缓存里。
+            BOOTSTRAP.put(className, MemberCache.Slot.of(clazz));
+        } else {
+            cache.put(className, MemberCache.Slot.of(clazz));
+        }
         return clazz;
     }
 
@@ -108,6 +96,45 @@ final class ClassCache {
             return Lookup.of(find(className, classLoader));
         } catch (ReflectException e) {
             return Lookup.failed(e);
+        }
+    }
+
+    private static ConcurrentHashMap<String, MemberCache.Slot<Class<?>>> mapFor(ClassLoader loader) {
+        synchronized (CACHE) {
+            return CACHE.computeIfAbsent(loader, key -> new ConcurrentHashMap<>());
+        }
+    }
+
+    private static Class<?> getCached(ConcurrentHashMap<String, MemberCache.Slot<Class<?>>> cache,
+                                      String className) {
+        MemberCache.Slot<Class<?>> slot = cache.get(className);
+        return slot == null ? null : slot.getOrNull();
+    }
+
+    /**
+     * 当前缓存条目数，供单测观察弱键回收，不属于公开 API。
+     *
+     * @return 缓存条目数
+     */
+    static int size() {
+        int size = BOOTSTRAP.size();
+        synchronized (CACHE) {
+            // 先触发 WeakHashMap 清理已被回收的弱键条目。
+            CACHE.size();
+            for (ConcurrentHashMap<String, MemberCache.Slot<Class<?>>> map : CACHE.values()) {
+                size += map.size();
+            }
+        }
+        return size;
+    }
+
+    /**
+     * 清空缓存，供单测隔离使用。
+     */
+    static void clear() {
+        BOOTSTRAP.clear();
+        synchronized (CACHE) {
+            CACHE.clear();
         }
     }
 

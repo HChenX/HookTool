@@ -21,10 +21,8 @@ package com.hchen.hooktool.reflect;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import java.lang.reflect.AccessibleObject;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
@@ -174,24 +172,6 @@ public final class Reflect {
         return clazz == null ? null : findFieldIfExists(clazz, fieldName);
     }
 
-    /**
-     * 查找字段，失败时返回带原因的结果。
-     *
-     * @param className   目标类名
-     * @param classLoader 解析类名使用的类加载器
-     * @param fieldName   字段名
-     * @return 查找结果
-     */
-    @NonNull
-    public static Lookup<Field> lookupField(@NonNull String className, @Nullable ClassLoader classLoader,
-                                            @NonNull String fieldName) {
-        Lookup<Class<?>> clazz = lookupClass(className, classLoader);
-        if (!clazz.isPresent()) {
-            return Lookup.failed(clazz.error());
-        }
-        return lookupField(clazz.get(), fieldName);
-    }
-
     // --------------------------- method exact ---------------------------
 
     /**
@@ -246,7 +226,7 @@ public final class Reflect {
     static Method findMethodExactWithTypes(@NonNull Class<?> clazz, @NonNull String methodName,
                                            @NonNull Class<?>... parameterTypes) {
         return MethodFinder.findExact(clazz, methodName,
-            parameterTypes == null ? new Class<?>[0] : parameterTypes);
+            parameterTypes == null ? Types.EMPTY_PARAMETER_TYPES : parameterTypes);
     }
 
     /**
@@ -262,27 +242,6 @@ public final class Reflect {
                                                  @NonNull Object... parameterTypes) {
         try {
             return findMethodExact(clazz, methodName, parameterTypes);
-        } catch (ReflectException e) {
-            return null;
-        }
-    }
-
-    /**
-     * 按精确参数类型在指定类名中查找方法，不存在时返回 null。
-     *
-     * @param className      目标类名
-     * @param classLoader    类加载器
-     * @param methodName     方法名
-     * @param parameterTypes 参数类型
-     * @return 方法或 null
-     */
-    @Nullable
-    public static Method findMethodExactIfExists(@NonNull String className,
-                                                 @Nullable ClassLoader classLoader,
-                                                 @NonNull String methodName,
-                                                 @NonNull Object... parameterTypes) {
-        try {
-            return findMethodExact(className, classLoader, methodName, parameterTypes);
         } catch (ReflectException e) {
             return null;
         }
@@ -339,7 +298,7 @@ public final class Reflect {
     public static Method findMethodBestMatch(@NonNull Class<?> clazz, @NonNull String methodName,
                                              @NonNull Class<?>... parameterTypes) {
         return MethodFinder.findBest(clazz, methodName,
-            parameterTypes == null ? new Class<?>[0] : parameterTypes);
+            parameterTypes == null ? Types.EMPTY_PARAMETER_TYPES : parameterTypes);
     }
 
     /**
@@ -353,7 +312,7 @@ public final class Reflect {
     @NonNull
     public static Method findMethodByArgs(@NonNull Class<?> clazz, @NonNull String methodName,
                                           @NonNull Object... args) {
-        return MethodFinder.findBest(clazz, methodName, typesOf(args));
+        return MethodFinder.findBest(clazz, methodName, ReflectInvoke.typesOf(args));
     }
 
     /**
@@ -370,54 +329,7 @@ public final class Reflect {
                                              @NonNull String methodName,
                                              @NonNull Class<?>[] parameterTypes,
                                              @NonNull Object[] args) {
-        return MethodFinder.findBest(clazz, methodName, resolveTypes(parameterTypes, args));
-    }
-
-    /**
-     * 查找与给定参数类型最匹配的方法。
-     *
-     * @param className      目标类名
-     * @param classLoader    解析类名使用的类加载器
-     * @param methodName     方法名
-     * @param parameterTypes 目标参数类型，元素可为 null
-     * @return 已设置为可访问的方法
-     */
-    @NonNull
-    public static Method findMethodBestMatch(@NonNull String className, @Nullable ClassLoader classLoader,
-                                             @NonNull String methodName, @NonNull Class<?>... parameterTypes) {
-        return findMethodBestMatch(findClass(className, classLoader), methodName, parameterTypes);
-    }
-
-    /**
-     * 根据实参值查找最匹配的方法。
-     *
-     * @param className   目标类名
-     * @param classLoader 解析类名使用的类加载器
-     * @param methodName  方法名
-     * @param args        实参，元素为 null 表示任意类型
-     * @return 已设置为可访问的方法
-     */
-    @NonNull
-    public static Method findMethodByArgs(@NonNull String className, @Nullable ClassLoader classLoader,
-                                          @NonNull String methodName, @NonNull Object... args) {
-        return findMethodByArgs(findClass(className, classLoader), methodName, args);
-    }
-
-    /**
-     * 查找最匹配的方法，参数类型中的 null 由实参类型补全。
-     *
-     * @param className      目标类名
-     * @param classLoader    解析类名使用的类加载器
-     * @param methodName     方法名
-     * @param parameterTypes 声明的参数类型，元素可为 null
-     * @param args           实参
-     * @return 已设置为可访问的方法
-     */
-    @NonNull
-    public static Method findMethodBestMatch(@NonNull String className, @Nullable ClassLoader classLoader,
-                                             @NonNull String methodName, @NonNull Class<?>[] parameterTypes,
-                                             @NonNull Object[] args) {
-        return findMethodBestMatch(findClass(className, classLoader), methodName, parameterTypes, args);
+        return MethodFinder.findBest(clazz, methodName, ReflectInvoke.resolveTypes(parameterTypes, args));
     }
 
     // ------------------------- constructor exact ------------------------
@@ -433,23 +345,6 @@ public final class Reflect {
     public static Constructor<?> findConstructorExact(@NonNull Class<?> clazz,
                                                       @NonNull Object... parameterTypes) {
         return findConstructorExactWithLoader(clazz, clazz.getClassLoader(), parameterTypes);
-    }
-
-    /**
-     * 按精确参数类型在指定类名中查找构造函数。
-     *
-     * @param className      目标类名
-     * @param classLoader    类加载器
-     * @param parameterTypes 参数类型
-     * @return 已设置为可访问的构造函数
-     */
-    @NonNull
-    public static Constructor<?> findConstructorExact(@NonNull String className,
-                                                      @Nullable ClassLoader classLoader,
-                                                      @NonNull Object... parameterTypes) {
-        Class<?> clazz = findClass(className, classLoader);
-        return findConstructorExactWithLoader(clazz,
-            classLoader != null ? classLoader : clazz.getClassLoader(), parameterTypes);
     }
 
     @NonNull
@@ -470,7 +365,7 @@ public final class Reflect {
     static Constructor<?> findConstructorExactWithTypes(@NonNull Class<?> clazz,
                                                         @NonNull Class<?>... parameterTypes) {
         return ConstructorFinder.findExact(clazz,
-            parameterTypes == null ? new Class<?>[0] : parameterTypes);
+            parameterTypes == null ? Types.EMPTY_PARAMETER_TYPES : parameterTypes);
     }
 
     /**
@@ -485,25 +380,6 @@ public final class Reflect {
                                                               @NonNull Object... parameterTypes) {
         try {
             return findConstructorExact(clazz, parameterTypes);
-        } catch (ReflectException e) {
-            return null;
-        }
-    }
-
-    /**
-     * 按精确参数类型在指定类名中查找构造函数，不存在时返回 null。
-     *
-     * @param className      目标类名
-     * @param classLoader    类加载器
-     * @param parameterTypes 参数类型
-     * @return 构造函数或 null
-     */
-    @Nullable
-    public static Constructor<?> findConstructorExactIfExists(@NonNull String className,
-                                                              @Nullable ClassLoader classLoader,
-                                                              @NonNull Object... parameterTypes) {
-        try {
-            return findConstructorExact(className, classLoader, parameterTypes);
         } catch (ReflectException e) {
             return null;
         }
@@ -526,40 +402,7 @@ public final class Reflect {
         }
     }
 
-    /**
-     * 按精确参数类型在指定类名中查找构造函数，失败时返回带原因的结果。
-     *
-     * @param className      目标类名
-     * @param classLoader    解析类名使用的类加载器
-     * @param parameterTypes 精确参数类型
-     * @return 查找结果
-     */
-    @NonNull
-    public static Lookup<Constructor<?>> lookupConstructor(@NonNull String className,
-                                                           @Nullable ClassLoader classLoader,
-                                                           @NonNull Class<?>... parameterTypes) {
-        Lookup<Class<?>> clazz = lookupClass(className, classLoader);
-        if (!clazz.isPresent()) {
-            return Lookup.failed(clazz.error());
-        }
-        return lookupConstructor(clazz.get(), parameterTypes);
-    }
-
     // ------------------------- constructor best -------------------------
-
-    /**
-     * 查找与给定参数类型最匹配的构造函数。
-     *
-     * @param clazz          目标类
-     * @param parameterTypes 目标参数类型，元素可为 null
-     * @return 已设置为可访问的构造函数
-     */
-    @NonNull
-    public static Constructor<?> findConstructorBestMatch(@NonNull Class<?> clazz,
-                                                          @NonNull Class<?>... parameterTypes) {
-        return ConstructorFinder.findBest(clazz,
-            parameterTypes == null ? new Class<?>[0] : parameterTypes);
-    }
 
     /**
      * 根据实参值查找最匹配的构造函数。
@@ -571,37 +414,7 @@ public final class Reflect {
     @NonNull
     public static Constructor<?> findConstructorByArgs(@NonNull Class<?> clazz,
                                                        @NonNull Object... args) {
-        return ConstructorFinder.findBest(clazz, typesOf(args));
-    }
-
-    /**
-     * 在指定类名中查找与给定参数类型最匹配的构造函数。
-     *
-     * @param className      目标类名
-     * @param classLoader    解析类名使用的类加载器
-     * @param parameterTypes 目标参数类型，元素可为 null
-     * @return 已设置为可访问的构造函数
-     */
-    @NonNull
-    public static Constructor<?> findConstructorBestMatch(@NonNull String className,
-                                                          @Nullable ClassLoader classLoader,
-                                                          @NonNull Class<?>... parameterTypes) {
-        return findConstructorBestMatch(findClass(className, classLoader), parameterTypes);
-    }
-
-    /**
-     * 根据实参值在指定类名中查找最匹配的构造函数。
-     *
-     * @param className   目标类名
-     * @param classLoader 解析类名使用的类加载器
-     * @param args        实参
-     * @return 已设置为可访问的构造函数
-     */
-    @NonNull
-    public static Constructor<?> findConstructorByArgs(@NonNull String className,
-                                                       @Nullable ClassLoader classLoader,
-                                                       @NonNull Object... args) {
-        return findConstructorByArgs(findClass(className, classLoader), args);
+        return ConstructorFinder.findBest(clazz, ReflectInvoke.typesOf(args));
     }
 
     // ------------------------------ calls -------------------------------
@@ -617,25 +430,7 @@ public final class Reflect {
     @Nullable
     public static Object callMethod(@NonNull Object target, @NonNull String methodName,
                                     @NonNull Object... args) {
-        Method method = MethodFinder.findBest(target.getClass(), methodName, typesOf(args));
-        return invoke(method, target, args);
-    }
-
-    /**
-     * 使用显式参数类型调用实例方法。
-     *
-     * @param target         目标对象
-     * @param methodName     方法名
-     * @param parameterTypes 声明的参数类型，元素可为 null
-     * @param args           实参
-     * @return 调用结果
-     */
-    @Nullable
-    public static Object callMethodWithTypes(@NonNull Object target, @NonNull String methodName,
-                                             @NonNull Class<?>[] parameterTypes,
-                                             @NonNull Object... args) {
-        return invoke(findMethodBestMatch(target.getClass(), methodName, parameterTypes, args),
-            target, args);
+        return ReflectInvoke.callMethod(target, methodName, args);
     }
 
     /**
@@ -649,8 +444,7 @@ public final class Reflect {
     @Nullable
     public static Object callStaticMethod(@NonNull Class<?> clazz, @NonNull String methodName,
                                           @NonNull Object... args) {
-        Method method = MethodFinder.findBest(clazz, methodName, typesOf(args));
-        return invoke(method, null, args);
+        return ReflectInvoke.callStaticMethod(clazz, methodName, args);
     }
 
     /**
@@ -665,7 +459,7 @@ public final class Reflect {
     @Nullable
     public static Object callStaticMethod(@NonNull String className, @Nullable ClassLoader classLoader,
                                           @NonNull String methodName, @NonNull Object... args) {
-        return callStaticMethod(findClass(className, classLoader), methodName, args);
+        return ReflectInvoke.callStaticMethod(className, classLoader, methodName, args);
     }
 
     /**
@@ -679,8 +473,7 @@ public final class Reflect {
     @Nullable
     public static Object callMethod(@NonNull Method method, @Nullable Object target,
                                     @NonNull Object... args) {
-        ensureAccessible(method);
-        return invoke(method, target, args);
+        return ReflectInvoke.callMethod(method, target, args);
     }
 
     /**
@@ -692,8 +485,7 @@ public final class Reflect {
      */
     @Nullable
     public static Object callStaticMethod(@NonNull Method method, @NonNull Object... args) {
-        ensureAccessible(method);
-        return invoke(method, null, args);
+        return ReflectInvoke.callStaticMethod(method, args);
     }
 
     /**
@@ -710,7 +502,7 @@ public final class Reflect {
                                                    @NonNull String methodName,
                                                    @NonNull Class<?>[] parameterTypes,
                                                    @NonNull Object... args) {
-        return invoke(findMethodBestMatch(clazz, methodName, parameterTypes, args), null, args);
+        return ReflectInvoke.callStaticMethodWithTypes(clazz, methodName, parameterTypes, args);
     }
 
     /**
@@ -729,53 +521,7 @@ public final class Reflect {
                                                    @NonNull String methodName,
                                                    @NonNull Class<?>[] parameterTypes,
                                                    @NonNull Object... args) {
-        return callStaticMethodWithTypes(findClass(className, classLoader), methodName, parameterTypes, args);
-    }
-
-    /**
-     * 校验显式参数类型与实参个数一致，并用实参类型补全为 null 的槽位。
-     *
-     * @param parameterTypes 声明的参数类型，元素可为 null
-     * @param args           实参
-     * @return 补全后的参数类型数组
-     */
-    @NonNull
-    private static Class<?>[] resolveTypes(@NonNull Class<?>[] parameterTypes,
-                                           @NonNull Object[] args) {
-        if (parameterTypes.length != args.length) {
-            throw new IllegalArgumentException("parameterTypes size (" + parameterTypes.length
-                + ") must match args size (" + args.length + ")");
-        }
-        Class<?>[] resolved = parameterTypes.clone();
-        for (int i = 0; i < resolved.length; i++) {
-            if (resolved[i] == null && args[i] != null) {
-                resolved[i] = args[i].getClass();
-            }
-        }
-        return resolved;
-    }
-
-    @Nullable
-    private static Object invoke(@NonNull Method method, @Nullable Object target,
-                                 @NonNull Object[] args) {
-        boolean isStatic = Modifier.isStatic(method.getModifiers());
-        if (target != null && isStatic) {
-            throw new IllegalArgumentException("Method " + method.getName()
-                + " is static, call with callStaticMethod instead.");
-        }
-        if (target == null && !isStatic) {
-            throw new IllegalArgumentException("Method " + method.getName()
-                + " is not static, call with callMethod instead.");
-        }
-        try {
-            return method.invoke(target, args);
-        } catch (IllegalAccessException e) {
-            throw new ReflectException(ReflectException.Kind.OTHER, method.getName(),
-                "Cannot access " + method.getName() + ": " + e.getMessage(), e);
-        } catch (InvocationTargetException e) {
-            Throwable cause = e.getCause() == null ? e : e.getCause();
-            return Throwables.throwIt(cause);
-        }
+        return ReflectInvoke.callStaticMethodWithTypes(className, classLoader, methodName, parameterTypes, args);
     }
 
     // ----------------------------- fields -------------------------------
@@ -789,7 +535,7 @@ public final class Reflect {
      */
     @Nullable
     public static Object getObjectField(@NonNull Object target, @NonNull String fieldName) {
-        return getObjectField(FieldFinder.find(target.getClass(), fieldName), target);
+        return ReflectAccess.getObjectField(target, fieldName);
     }
 
     /**
@@ -801,20 +547,7 @@ public final class Reflect {
      */
     public static void setObjectField(@NonNull Object target, @NonNull String fieldName,
                                       @Nullable Object value) {
-        setObjectField(FieldFinder.find(target.getClass(), fieldName), target, value);
-    }
-
-    /**
-     * 按类名写入静态字段。
-     *
-     * @param className   目标类名
-     * @param classLoader 解析类名使用的类加载器
-     * @param fieldName   字段名
-     * @param value       字段值
-     */
-    public static void setStaticObjectField(@NonNull String className, @Nullable ClassLoader classLoader,
-                                            @NonNull String fieldName, @Nullable Object value) {
-        setStaticObjectField(findClass(className, classLoader), fieldName, value);
+        ReflectAccess.setObjectField(target, fieldName, value);
     }
 
     /**
@@ -826,13 +559,7 @@ public final class Reflect {
      */
     @Nullable
     public static Object getObjectField(@NonNull Field field, @NonNull Object target) {
-        Field resolved = requireInstanceField(field);
-        try {
-            return resolved.get(target);
-        } catch (IllegalAccessException e) {
-            throw new ReflectException(ReflectException.Kind.OTHER, resolved.getName(),
-                "Cannot read field " + resolved.getName() + ": " + e.getMessage(), e);
-        }
+        return ReflectAccess.getObjectField(field, target);
     }
 
     /**
@@ -844,13 +571,7 @@ public final class Reflect {
      */
     public static void setObjectField(@NonNull Field field, @NonNull Object target,
                                       @Nullable Object value) {
-        Field resolved = requireInstanceField(field);
-        try {
-            resolved.set(target, value);
-        } catch (IllegalAccessException e) {
-            throw new ReflectException(ReflectException.Kind.OTHER, resolved.getName(),
-                "Cannot write field " + resolved.getName() + ": " + e.getMessage(), e);
-        }
+        ReflectAccess.setObjectField(field, target, value);
     }
 
     /**
@@ -861,13 +582,7 @@ public final class Reflect {
      */
     @Nullable
     public static Object getStaticObjectField(@NonNull Field field) {
-        Field resolved = requireStaticField(field);
-        try {
-            return resolved.get(null);
-        } catch (IllegalAccessException e) {
-            throw new ReflectException(ReflectException.Kind.OTHER, resolved.getName(),
-                "Cannot read field " + resolved.getName() + ": " + e.getMessage(), e);
-        }
+        return ReflectAccess.getStaticObjectField(field);
     }
 
     /**
@@ -877,13 +592,7 @@ public final class Reflect {
      * @param value 字段值
      */
     public static void setStaticObjectField(@NonNull Field field, @Nullable Object value) {
-        Field resolved = requireStaticField(field);
-        try {
-            resolved.set(null, value);
-        } catch (IllegalAccessException e) {
-            throw new ReflectException(ReflectException.Kind.OTHER, resolved.getName(),
-                "Cannot write field " + resolved.getName() + ": " + e.getMessage(), e);
-        }
+        ReflectAccess.setStaticObjectField(field, value);
     }
 
     /**
@@ -896,7 +605,7 @@ public final class Reflect {
     @Nullable
     public static Object getStaticObjectField(@NonNull Class<?> clazz,
                                               @NonNull String fieldName) {
-        return getStaticObjectField(FieldFinder.find(clazz, fieldName));
+        return ReflectAccess.getStaticObjectField(clazz, fieldName);
     }
 
     /**
@@ -910,7 +619,7 @@ public final class Reflect {
     @Nullable
     public static Object getStaticObjectField(@NonNull String className, @Nullable ClassLoader classLoader,
                                               @NonNull String fieldName) {
-        return getStaticObjectField(findClass(className, classLoader), fieldName);
+        return ReflectAccess.getStaticObjectField(className, classLoader, fieldName);
     }
 
     /**
@@ -922,25 +631,7 @@ public final class Reflect {
      */
     public static void setStaticObjectField(@NonNull Class<?> clazz, @NonNull String fieldName,
                                             @Nullable Object value) {
-        setStaticObjectField(FieldFinder.find(clazz, fieldName), value);
-    }
-
-    @NonNull
-    private static Field requireInstanceField(@NonNull Field field) {
-        if (Modifier.isStatic(field.getModifiers())) {
-            throw new IllegalArgumentException("Expected instance field, but " + field + " is static.");
-        }
-        ensureAccessible(field);
-        return field;
-    }
-
-    @NonNull
-    private static Field requireStaticField(@NonNull Field field) {
-        if (!Modifier.isStatic(field.getModifiers())) {
-            throw new IllegalArgumentException("Expected static field, but " + field + " is an instance field.");
-        }
-        ensureAccessible(field);
-        return field;
+        ReflectAccess.setStaticObjectField(clazz, fieldName, value);
     }
 
     /**
@@ -953,13 +644,7 @@ public final class Reflect {
     @Nullable
     public static Object getObjectFieldIfExists(@NonNull Object target,
                                                 @NonNull String fieldName) {
-        Field field = FieldFinder.findOrNull(target.getClass(), fieldName);
-        if (field == null || Modifier.isStatic(field.getModifiers())) return null;
-        try {
-            return getObjectField(field, target);
-        } catch (ReflectException e) {
-            return null;
-        }
+        return ReflectAccess.getObjectFieldIfExists(target, fieldName);
     }
 
     /**
@@ -972,13 +657,7 @@ public final class Reflect {
     @Nullable
     public static Object getStaticObjectFieldIfExists(@NonNull Class<?> clazz,
                                                       @NonNull String fieldName) {
-        Field field = FieldFinder.findOrNull(clazz, fieldName);
-        if (field == null || !Modifier.isStatic(field.getModifiers())) return null;
-        try {
-            return getStaticObjectField(field);
-        } catch (ReflectException e) {
-            return null;
-        }
+        return ReflectAccess.getStaticObjectFieldIfExists(clazz, fieldName);
     }
 
     /**
@@ -991,23 +670,7 @@ public final class Reflect {
     @Nullable
     public static Object getStaticObjectFieldIfExists(@NonNull String className,
                                                       @NonNull String fieldName) {
-        return getStaticObjectFieldIfExists(className, null, fieldName);
-    }
-
-    /**
-     * 按类名读取静态字段，类或字段不存在时返回 null。
-     *
-     * @param className   目标类名
-     * @param classLoader 解析类名使用的类加载器
-     * @param fieldName   字段名
-     * @return 字段值或 null
-     */
-    @Nullable
-    public static Object getStaticObjectFieldIfExists(@NonNull String className,
-                                                      @Nullable ClassLoader classLoader,
-                                                      @NonNull String fieldName) {
-        Class<?> clazz = findClassIfExists(className, classLoader);
-        return clazz == null ? null : getStaticObjectFieldIfExists(clazz, fieldName);
+        return ReflectAccess.getStaticObjectFieldIfExists(className, fieldName);
     }
 
     /**
@@ -1077,8 +740,7 @@ public final class Reflect {
      */
     @NonNull
     public static Object newInstance(@NonNull Class<?> clazz, @NonNull Object... args) {
-        Constructor<?> constructor = ConstructorFinder.findBest(clazz, typesOf(args));
-        return instantiate(constructor, args);
+        return ReflectInvoke.newInstance(clazz, args);
     }
 
     /**
@@ -1092,38 +754,7 @@ public final class Reflect {
     @NonNull
     public static Object newInstance(@NonNull String className, @Nullable ClassLoader classLoader,
                                      @NonNull Object... args) {
-        return newInstance(findClass(className, classLoader), args);
-    }
-
-    /**
-     * 使用显式参数类型创建实例。
-     *
-     * @param clazz          目标类
-     * @param parameterTypes 声明的参数类型
-     * @param args           构造参数
-     * @return 新实例
-     */
-    @NonNull
-    public static Object newInstanceWithTypes(@NonNull Class<?> clazz,
-                                              @NonNull Class<?>[] parameterTypes,
-                                              @NonNull Object... args) {
-        return instantiateWithTypes(clazz, resolveTypes(parameterTypes, args), args);
-    }
-
-    /**
-     * 使用指定类名与显式参数类型创建实例。
-     *
-     * @param className      目标类名
-     * @param classLoader    解析类名使用的类加载器
-     * @param parameterTypes 声明的参数类型
-     * @param args           构造参数
-     * @return 新实例
-     */
-    @NonNull
-    public static Object newInstanceWithTypes(@NonNull String className, @Nullable ClassLoader classLoader,
-                                              @NonNull Class<?>[] parameterTypes,
-                                              @NonNull Object... args) {
-        return newInstanceWithTypes(findClass(className, classLoader), parameterTypes, args);
+        return ReflectInvoke.newInstance(className, classLoader, args);
     }
 
     /**
@@ -1136,44 +767,7 @@ public final class Reflect {
     @NonNull
     public static Object newInstance(@NonNull Constructor<?> constructor,
                                      @NonNull Object... args) {
-        ensureAccessible(constructor);
-        return instantiate(constructor, args);
-    }
-
-    /**
-     * 确保成员可访问，仅在尚未放开访问检查时设置一次。
-     *
-     * @param member 待处理的成员
-     */
-    @SuppressWarnings("deprecation")
-    private static void ensureAccessible(@NonNull AccessibleObject member) {
-        if (member.isAccessible()) return;
-        member.setAccessible(true);
-    }
-
-    @NonNull
-    private static Object instantiateWithTypes(@NonNull Class<?> clazz,
-                                               @NonNull Class<?>[] parameterTypes,
-                                               @NonNull Object[] args) {
-        return instantiate(ConstructorFinder.findBest(clazz, parameterTypes), args);
-    }
-
-    @NonNull
-    private static Object instantiate(@NonNull Constructor<?> constructor,
-                                      @NonNull Object[] args) {
-        try {
-            return constructor.newInstance(args);
-        } catch (IllegalAccessException e) {
-            throw new ReflectException(ReflectException.Kind.OTHER, constructor.getName(),
-                "Cannot access constructor: " + e.getMessage(), e);
-        } catch (InstantiationException e) {
-            throw new ReflectException(ReflectException.Kind.OTHER, constructor.getName(),
-                "Cannot instantiate " + constructor.getDeclaringClass().getName() + ": "
-                    + e.getMessage(), e);
-        } catch (InvocationTargetException e) {
-            Throwable cause = e.getCause() == null ? e : e.getCause();
-            return Throwables.throwIt(cause);
-        }
+        return ReflectInvoke.newInstance(constructor, args);
     }
 
     // ------------------------- additional fields ------------------------
@@ -1256,15 +850,4 @@ public final class Reflect {
         return AdditionalFields.remove(clazz, key);
     }
 
-    // ------------------------------ helper ------------------------------
-
-    @NonNull
-    private static Class<?>[] typesOf(@Nullable Object[] args) {
-        if (args == null) return new Class<?>[0];
-        Class<?>[] types = new Class<?>[args.length];
-        for (int i = 0; i < args.length; i++) {
-            types[i] = args[i] == null ? null : args[i].getClass();
-        }
-        return types;
-    }
 }

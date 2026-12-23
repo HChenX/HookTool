@@ -20,6 +20,7 @@ package com.hchen.hooktool.kt
 
 import com.hchen.hooktool.hook.AbsHook
 import com.hchen.hooktool.hook.HookRegistry
+import com.hchen.hooktool.kt.internal.GroupIds
 import com.hchen.hooktool.log.AndroidLog
 import com.hchen.hooktool.reflect.ReflectException
 
@@ -62,7 +63,12 @@ class HookGroup internal constructor(
      * 分组标识。
      */
     val id: String,
+    /**
+     * 是否由安装阶段自动分配（自动分配的标识在卸载时归还）。
+     */
+    internal val autoId: Boolean = false,
 ) {
+    private val lock = Any()
     private val hooks = mutableListOf<AbsHook>()
     private val handles = mutableListOf<XposedInterface.HookHandle>()
     private val installed = mutableListOf<String>()
@@ -74,26 +80,39 @@ class HookGroup internal constructor(
     private var onReloadedBlock: ((Map<String, Any?>) -> Unit)? = null
     private var saved = false
     private var restored = false
+    private var unhooked = false
 
     /**
      * 获取安装结果。
      *
      * @return 安装结果快照
      */
-    fun report(): InstallReport = InstallReport(installed.toList(), missing.toList())
+    fun report(): InstallReport = synchronized(lock) {
+        InstallReport(installed.toList(), missing.toList())
+    }
 
     /**
      * 获取该分组安装的全部 Hook 句柄。
      *
      * @return 句柄快照
      */
-    fun handles(): List<XposedInterface.HookHandle> = handles.toList()
+    fun handles(): List<XposedInterface.HookHandle> = synchronized(lock) { handles.toList() }
 
     /**
      * 卸载该分组安装的全部 Hook。
      */
     fun unhook() {
-        for (hook in hooks) {
+        val snapshot = synchronized(lock) {
+            if (unhooked) return
+            unhooked = true
+            val copy = hooks.toList()
+            hooks.clear()
+            handles.clear()
+            installed.clear()
+            missing.clear()
+            copy
+        }
+        for (hook in snapshot) {
             try {
                 hook.unhook()
             } catch (_: IllegalStateException) {
@@ -101,32 +120,31 @@ class HookGroup internal constructor(
             } catch (throwable: Throwable) {
                 AndroidLog.logW(TAG, "Failed to unhook a member of group $id.", throwable)
             }
-        }
-        for (hook in hooks) {
             HookRegistry.unregister(hook)
         }
-        hooks.clear()
-        handles.clear()
-        installed.clear()
-        missing.clear()
+        if (autoId) GroupIds.release(id)
     }
 
     internal fun add(hook: AbsHook, handle: XposedInterface.HookHandle, signature: String) {
-        hooks.add(hook)
-        handles.add(handle)
-        installed.add(signature)
+        synchronized(lock) {
+            hooks.add(hook)
+            handles.add(handle)
+            installed.add(signature)
+        }
     }
 
     internal fun recordMissing(member: MissingMember) {
-        missing.add(member)
+        synchronized(lock) { missing.add(member) }
     }
 
     internal fun setReloadHandlers(
         onReloading: ((MutableMap<String, Any?>) -> Unit)?,
         onReloaded: ((Map<String, Any?>) -> Unit)?,
     ) {
-        onReloadingBlock = onReloading
-        onReloadedBlock = onReloaded
+        synchronized(lock) {
+            onReloadingBlock = onReloading
+            onReloadedBlock = onReloaded
+        }
     }
 
     /**
@@ -135,15 +153,17 @@ class HookGroup internal constructor(
      * @param state 当前 Hook 的状态集合
      */
     internal fun saveState(state: MutableMap<String, Any?>) {
-        val block = onReloadingBlock ?: return
-        if (saved) return
-        val local = mutableMapOf<String, Any?>()
-        block(local)
-        for ((key, value) in local) {
-            state["$statePrefix$key"] = value
+        synchronized(lock) {
+            val block = onReloadingBlock ?: return
+            if (saved) return
+            val local = mutableMapOf<String, Any?>()
+            block(local)
+            for ((key, value) in local) {
+                state["$statePrefix$key"] = value
+            }
+            saved = true
+            restored = false
         }
-        saved = true
-        restored = false
     }
 
     /**
@@ -152,17 +172,19 @@ class HookGroup internal constructor(
      * @param state 框架合并后的状态集合
      */
     internal fun restoreState(state: Map<String, Any?>) {
-        val block = onReloadedBlock ?: return
-        if (restored) return
-        val local = mutableMapOf<String, Any?>()
-        for ((key, value) in state) {
-            if (key.startsWith(statePrefix)) {
-                local[key.removePrefix(statePrefix)] = value
+        synchronized(lock) {
+            val block = onReloadedBlock ?: return
+            if (restored) return
+            val local = mutableMapOf<String, Any?>()
+            for ((key, value) in state) {
+                if (key.startsWith(statePrefix)) {
+                    local[key.removePrefix(statePrefix)] = value
+                }
             }
+            block(local)
+            restored = true
+            saved = false
         }
-        block(local)
-        restored = true
-        saved = false
     }
 
     internal companion object {

@@ -39,15 +39,16 @@ import com.hchen.hooktool.reflect.Reflect;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.libxposed.api.XposedInterface;
 
@@ -66,14 +67,19 @@ public final class ResInject {
     private static volatile int sStyleNumEntries;
     private static volatile int sStyleType;
     private static volatile int sStyleResourceId;
+
     /**
-     * 已注册替换规则数，用于 hook 回调热路径的空表短路：非零才进入完整的资源名解析与查找。
+     * TypedArray 替换用 Invoker 缓存。
+     * <p>
+     * key 包含资源类与目标方法签名，可区分 {@code getLayoutDimension -> getDimensionPixelSize}、
+     * {@code getInt -> getInteger} 等别名；{@link ConcurrentHashMap#computeIfAbsent} 保证并发安全。
      */
-    private static final AtomicInteger sReplacementCount = new AtomicInteger();
+    private static final ConcurrentHashMap<TypedArrayInvokerKey, XposedInterface.Invoker<?, Method>> sTypedArrayInvokers = new ConcurrentHashMap<>();
 
     private static final AbsHook sHookResBefore = new AbsHook() {
         @Override
         public void before() {
+            if (sReplacements.isEmpty()) return;
             String methodName = null;
             try {
                 methodName = getExecutable().getName();
@@ -93,15 +99,16 @@ public final class ResInject {
     private static final AbsHook sHookTypedBefore = new AbsHook() {
         @Override
         public void before() {
+            if (sReplacements.isEmpty()) return;
             String methodName = null;
             try {
-                int index = (int) getArg(0);
-                index *= sStyleNumEntries;
+                int rawIndex = (int) getArg(0);
                 int[] data = (int[]) Reflect.getObjectField(getThisObject(), "mData");
                 if (data == null) return;
-                // 越界校验：部分 ROM 的 TypedArray 实现或索引异常时避免中断替换逻辑。
-                if (index < 0 || index >= data.length - sStyleResourceId - 1) return;
+                // 越界校验：原始索引 * STYLE_NUM_ENTRIES 后，资源 ID 槽位必须仍在 mData 内。
+                if (!isValidTypedArrayIndex(rawIndex, sStyleNumEntries, sStyleResourceId, data.length)) return;
 
+                int index = (int) ((long) rawIndex * sStyleNumEntries);
                 int type = data[index + sStyleType];
                 int id = data[index + sStyleResourceId];
                 if (type != TypedValue.TYPE_NULL /* 数据非空 */ && id != 0 /* 储存的是资源 */) {
@@ -133,7 +140,7 @@ public final class ResInject {
      *
      * @author 焕晨HChen
      */
-    private enum ReplacementType {
+    enum ReplacementType {
         ID,
         DENSITY,
         OBJECT
@@ -168,32 +175,123 @@ public final class ResInject {
                 }
             }
 
-            Hook.hookConstructor(
-                Reflect.findClass("android.content.res.ResourcesKey"),
-                String.class /* resDir */, String[].class /* splitResDirs */, String[].class /* overlayPaths */,
-                String[].class,/* libDirs */ int.class /* overrideDisplayId */, Configuration.class /* overrideConfig */,
-                "android.content.res.CompatibilityInfo" /* compatInfo */, ResourcesLoader[].class /* loader */,
-                new AbsHook() {
-                    @Override
-                    public void before() {
-                        ResourcesLoader[] loader = (ResourcesLoader[]) getArg(7);
-                        if (loader != null) {
-                            List<ResourcesLoader> loaders = new ArrayList<>(Arrays.asList(loader));
-                            if (!loaders.contains(sResourcesLoader)) {
-                                loaders.add(sResourcesLoader);
-                                setArg(7, loaders.toArray(new ResourcesLoader[0]));
-                            }
-                        } else {
-                            setArg(7, new ResourcesLoader[]{sResourcesLoader});
-                        }
-                    }
-                }
-            );
+            hookResourcesKeyConstructor(Reflect.findClass("android.content.res.ResourcesKey"));
         } catch (Throwable t) {
             // 失败回滚标志，允许后续重试，避免注入永久失效。
             sIsInjected.set(false);
             throw t;
         }
+    }
+
+    /**
+     * 定位并 hook {@code android.content.res.ResourcesKey} 的构造函数，向其中的
+     * {@code ResourcesLoader[]} 参数追加模块的资源加载器。
+     * <p>
+     * 优先匹配 Android 14+ 的 8 参数精确签名；匹配失败时按参数类型扫描
+     * {@code declaredConstructors}，要求唯一一个包含 {@code ResourcesLoader[]} 的构造器。
+     *
+     * @param resourcesKeyClass {@code ResourcesKey} 类
+     * @throws IllegalStateException 找不到唯一包含 {@code ResourcesLoader[]} 的构造器时抛出
+     */
+    private static void hookResourcesKeyConstructor(@NonNull Class<?> resourcesKeyClass) {
+        Constructor<?> constructor = findResourcesKeyConstructor(resourcesKeyClass);
+        int loaderIndex = resourcesLoaderParameterIndex(constructor.getParameterTypes());
+        if (loaderIndex < 0) {
+            throw new IllegalStateException("ResourcesKey constructor has no ResourcesLoader[] parameter: "
+                + describeConstructor(constructor));
+        }
+
+        final int index = loaderIndex;
+        Hook.hook(constructor, new AbsHook() {
+            @Override
+            public void before() {
+                ResourcesLoader[] loader = (ResourcesLoader[]) getArg(index);
+                if (loader != null) {
+                    List<ResourcesLoader> loaders = new ArrayList<>(Arrays.asList(loader));
+                    if (!loaders.contains(sResourcesLoader)) {
+                        loaders.add(sResourcesLoader);
+                        setArg(index, loaders.toArray(new ResourcesLoader[0]));
+                    }
+                } else {
+                    setArg(index, new ResourcesLoader[]{sResourcesLoader});
+                }
+            }
+        });
+    }
+
+    /**
+     * 定位 {@code ResourcesKey} 的构造函数。
+     *
+     * @param resourcesKeyClass {@code ResourcesKey} 类
+     * @return 匹配到的构造函数
+     * @throws IllegalStateException 找不到或多义时抛出，信息中包含候选构造器
+     */
+    @NonNull
+    static Constructor<?> findResourcesKeyConstructor(@NonNull Class<?> resourcesKeyClass) {
+        // 1) 先尝试已知的精确签名（Android 14+ 的 8 参数构造器）。
+        Constructor<?> exact = Reflect.findConstructorExactIfExists(resourcesKeyClass,
+            String.class, String[].class, String[].class, String[].class, int.class,
+            Configuration.class, "android.content.res.CompatibilityInfo", ResourcesLoader[].class);
+        if (exact != null) return exact;
+
+        // 2) 回退：按参数类型动态定位唯一包含 ResourcesLoader[] 的构造器。
+        Constructor<?>[] declared = resourcesKeyClass.getDeclaredConstructors();
+        List<Constructor<?>> candidates = new ArrayList<>();
+        for (Constructor<?> candidate : declared) {
+            if (resourcesLoaderParameterIndex(candidate.getParameterTypes()) >= 0) {
+                candidates.add(candidate);
+            }
+        }
+        if (candidates.size() == 1) return candidates.get(0);
+
+        StringBuilder message = new StringBuilder(
+            "Cannot locate a unique ResourcesKey constructor with a ResourcesLoader[] parameter: ");
+        if (candidates.isEmpty()) {
+            message.append("none is a candidate; ");
+        } else {
+            message.append(candidates.size()).append(" candidates: ");
+            appendConstructors(message, candidates);
+            message.append("; ");
+        }
+        message.append("all declared constructors: ");
+        appendConstructors(message, Arrays.asList(declared));
+        throw new IllegalStateException(message.toString());
+    }
+
+    /**
+     * 在参数类型数组中查找 {@code ResourcesLoader[]} 的下标；不存在或出现多次时返回 -1。
+     *
+     * @param parameterTypes 构造器参数类型
+     * @return 参数下标；无法唯一定位时为 -1
+     */
+    static int resourcesLoaderParameterIndex(@NonNull Class<?>[] parameterTypes) {
+        int index = -1;
+        for (int i = 0; i < parameterTypes.length; i++) {
+            if (parameterTypes[i] == ResourcesLoader[].class) {
+                if (index != -1) return -1;
+                index = i;
+            }
+        }
+        return index;
+    }
+
+    private static void appendConstructors(@NonNull StringBuilder builder, @NonNull List<Constructor<?>> constructors) {
+        builder.append('[');
+        for (int i = 0; i < constructors.size(); i++) {
+            if (i > 0) builder.append(", ");
+            builder.append(describeConstructor(constructors.get(i)));
+        }
+        builder.append(']');
+    }
+
+    private static String describeConstructor(@NonNull Constructor<?> constructor) {
+        StringBuilder builder = new StringBuilder(constructor.getDeclaringClass().getSimpleName()).append('(');
+        Class<?>[] parameterTypes = constructor.getParameterTypes();
+        for (int i = 0; i < parameterTypes.length; i++) {
+            if (i > 0) builder.append(", ");
+            builder.append(parameterTypes[i].getSimpleName());
+        }
+        return builder.append(')').toString();
     }
 
     /**
@@ -223,7 +321,7 @@ public final class ResInject {
      * @param str 待计算哈希的字符串
      * @return 32 位哈希值
      */
-    private static int fnv1a32Hash(@NonNull String str) {
+    static int fnv1a32Hash(@NonNull String str) {
         final int FNV_32_PRIME = 0x01000193;
         int hash = 0x811c9dc5;
         for (byte b : str.getBytes(StandardCharsets.UTF_8)) {
@@ -246,7 +344,6 @@ public final class ResInject {
     public static void setResReplacement(@NonNull String packageName, @NonNull String type, @NonNull String resName, int replacementResId) {
         applyHooks();
         sReplacements.put(packageName + ":" + type + "/" + resName, new Pair<>(ReplacementType.ID, replacementResId));
-        sReplacementCount.incrementAndGet();
     }
 
     /**
@@ -262,7 +359,6 @@ public final class ResInject {
     public static void setDensityReplacement(@NonNull String packageName, @NonNull String type, @NonNull String resName, float replacementResValue) {
         applyHooks();
         sReplacements.put(packageName + ":" + type + "/" + resName, new Pair<>(ReplacementType.DENSITY, replacementResValue));
-        sReplacementCount.incrementAndGet();
     }
 
     /**
@@ -279,7 +375,6 @@ public final class ResInject {
                                              @NonNull String resName, @Nullable Object replacementResValue) {
         applyHooks();
         sReplacements.put(packageName + ":" + type + "/" + resName, new Pair<>(ReplacementType.OBJECT, replacementResValue));
-        sReplacementCount.incrementAndGet();
     }
 
     /**
@@ -378,13 +473,106 @@ public final class ResInject {
         }
 
         if (packageName == null || resType == null || resName == null) return null;
+        return findReplacement(sReplacements, packageName, resType, resName);
+    }
 
+    /**
+     * 替换规则匹配的纯逻辑：按 {@code packageName:type/resName} 精确查找，未命中时回退到
+     * 通配包名 {@code *} 规则。不依赖 Android 类，可直接单元测试。
+     *
+     * @param replacements 已注册的替换规则表
+     * @param packageName  已解析的包名
+     * @param resType      已解析的资源类型
+     * @param resName      已解析的资源名称
+     * @return 匹配到的规则；未命中返回 {@code null}
+     */
+    @Nullable
+    static <T> T findReplacement(@NonNull Map<String, T> replacements,
+                                 @Nullable String packageName, @Nullable String resType,
+                                 @Nullable String resName) {
+        if (packageName == null || resType == null || resName == null) return null;
         String resFullName = packageName + ":" + resType + "/" + resName;
-        Pair<ReplacementType, Object> replacement = sReplacements.get(resFullName);
+        T replacement = replacements.get(resFullName);
         if (replacement == null) {
-            replacement = sReplacements.get("*:" + resType + "/" + resName);
+            replacement = replacements.get("*:" + resType + "/" + resName);
         }
         return replacement;
+    }
+
+    /**
+     * TypedArray 替换 Invoker 的缓存键。
+     * <p>
+     * {@code methodName} 为被 hook 的方法名，{@code targetMethodName} 与 {@code parameterTypes}
+     * 为实际要调用的 {@link Resources} 方法签名（如 {@code getLayoutDimension -> getDimensionPixelSize}、
+     * {@code getInt -> getInteger}），用于区分不同签名。
+     */
+    record TypedArrayInvokerKey(Class<?> resClass, String methodName, String targetMethodName,
+                                List<Class<?>> parameterTypes) {
+    }
+
+    /**
+     * 为被 hook 的 TypedArray 方法给出应调用的 {@link Resources} 方法签名。
+     *
+     * @param resClass  运行时 Resources 类
+     * @param methodName 被 hook 的 TypedArray 方法名
+     * @return 缓存键；未知方法返回 {@code null}
+     */
+    @Nullable
+    static TypedArrayInvokerKey typedArrayInvokerKey(@NonNull Class<?> resClass, @NonNull String methodName) {
+        return switch (methodName) {
+            case "getBoolean", "getFloat", "getInteger", "getString", "getText",
+                 "getFont", "getDimension", "getDimensionPixelOffset",
+                 "getDimensionPixelSize" ->
+                new TypedArrayInvokerKey(resClass, methodName, methodName, List.of(int.class));
+            case "getColor", "getColorStateList" ->
+                new TypedArrayInvokerKey(resClass, methodName, methodName,
+                    List.of(int.class, Resources.Theme.class));
+            case "getDrawableForDensity" ->
+                new TypedArrayInvokerKey(resClass, methodName, methodName,
+                    List.of(int.class, int.class, Resources.Theme.class));
+            case "getLayoutDimension" ->
+                new TypedArrayInvokerKey(resClass, methodName, "getDimensionPixelSize", List.of(int.class));
+            case "getFraction" ->
+                new TypedArrayInvokerKey(resClass, methodName, methodName,
+                    List.of(int.class, int.class, int.class));
+            case "getInt" ->
+                new TypedArrayInvokerKey(resClass, methodName, "getInteger", List.of(int.class));
+            default -> null;
+        };
+    }
+
+    /**
+     * 获取（并缓存）TypedArray 替换所需的 {@link XposedInterface.Invoker}。
+     * <p>
+     * 相同 (resClass, methodName) 只解析一次方法并创建一次 Invoker，之后直接复用，
+     * 避免每次替换都执行 {@code Reflect.findMethodExact} 与 {@code getInvoker}。
+     */
+    @Nullable
+    private static XposedInterface.Invoker<?, Method> getTypedArrayInvoker(@NonNull Class<?> resClass,
+                                                                           @NonNull String methodName) {
+        TypedArrayInvokerKey key = typedArrayInvokerKey(resClass, methodName);
+        if (key == null) return null;
+        return sTypedArrayInvokers.computeIfAbsent(key, k -> HookInterop.getMethodInvoker(
+                resClass, k.targetMethodName(), k.parameterTypes().toArray(new Object[0]))
+            .setType(XposedInterface.Invoker.Type.ORIGIN));
+    }
+
+    /**
+     * 判断 TypedArray 原始索引是否可安全访问。
+     * <p>
+     * 先按 {@code index * numEntries} 计算条目起点（用 long 计算防止 int 溢出），
+     * 再确认加上资源 ID 偏移后仍在 {@code mData} 内。
+     *
+     * @param index            原始索引（{@code getArg(0)}）
+     * @param numEntries       每条目的 int 数量（STYLE_NUM_ENTRIES）
+     * @param resourceIdOffset STYLE_RESOURCE_ID
+     * @param dataLength       {@code mData.length}
+     * @return 索引有效返回 {@code true}
+     */
+    static boolean isValidTypedArrayIndex(int index, int numEntries, int resourceIdOffset, int dataLength) {
+        if (index < 0 || numEntries <= 0 || resourceIdOffset < 0) return false;
+        long resourceIdIndex = (long) index * numEntries + resourceIdOffset;
+        return resourceIdIndex >= 0 && resourceIdIndex < dataLength;
     }
 
     /**
@@ -399,7 +587,6 @@ public final class ResInject {
      */
     @Nullable
     private static Object getResourceReplacement(@NonNull Method method, @NonNull Resources res, @NonNull Object[] params) {
-        if (sReplacementCount.get() == 0) return null;
         Pair<ReplacementType, Object> replacement = findReplacement(res, (int) params[0]);
         if (replacement == null) return null;
 
@@ -438,7 +625,6 @@ public final class ResInject {
      */
     @Nullable
     private static Object getTypedArrayReplacement(@NonNull Resources res, @Nullable Resources.Theme theme, int id, @NonNull String methodName, @NonNull Object[] params) {
-        if (sReplacementCount.get() == 0) return null;
         Pair<ReplacementType, Object> replacement = findReplacement(res, id);
         if (replacement == null) return null;
 
@@ -454,39 +640,16 @@ public final class ResInject {
                     Object result;
                     Class<?> resClass = res.getClass();
                     int resId = (int) replacement.second;
+                    XposedInterface.Invoker<?, Method> invoker = getTypedArrayInvoker(resClass, methodName);
+                    if (invoker == null) return null;
                     switch (methodName) {
                         case "getBoolean", "getFloat", "getInteger", "getString", "getText",
                              "getFont", "getDimension", "getDimensionPixelOffset",
-                             "getDimensionPixelSize" -> {
-                            result = HookInterop.getMethodInvoker(resClass, methodName, int.class)
-                                .setType(XposedInterface.Invoker.Type.ORIGIN)
-                                .invoke(res, resId);
-                        }
-                        case "getColor", "getColorStateList" -> {
-                            result = HookInterop.getMethodInvoker(resClass, methodName, int.class, Resources.Theme.class)
-                                .setType(XposedInterface.Invoker.Type.ORIGIN)
-                                .invoke(res, resId, theme);
-                        }
-                        case "getDrawableForDensity" -> {
-                            result = HookInterop.getMethodInvoker(resClass, methodName, int.class, int.class, Resources.Theme.class)
-                                .setType(XposedInterface.Invoker.Type.ORIGIN)
-                                .invoke(res, resId, params[1], theme);
-                        }
-                        case "getLayoutDimension" -> {
-                            result = HookInterop.getMethodInvoker(resClass, "getDimensionPixelSize", int.class)
-                                .setType(XposedInterface.Invoker.Type.ORIGIN)
-                                .invoke(res, resId);
-                        }
-                        case "getFraction" -> {
-                            result = HookInterop.getMethodInvoker(resClass, methodName, int.class, int.class, int.class)
-                                .setType(XposedInterface.Invoker.Type.ORIGIN)
-                                .invoke(res, resId, params[1], params[2]);
-                        }
-                        case "getInt" -> {
-                            result = HookInterop.getMethodInvoker(resClass, "getInteger", int.class)
-                                .setType(XposedInterface.Invoker.Type.ORIGIN)
-                                .invoke(res, resId);
-                        }
+                             "getDimensionPixelSize" -> result = invoker.invoke(res, resId);
+                        case "getColor", "getColorStateList" -> result = invoker.invoke(res, resId, theme);
+                        case "getDrawableForDensity" -> result = invoker.invoke(res, resId, params[1], theme);
+                        case "getLayoutDimension", "getInt" -> result = invoker.invoke(res, resId);
+                        case "getFraction" -> result = invoker.invoke(res, resId, params[1], params[2]);
                         default -> result = null;
                     }
                     return result;

@@ -29,4 +29,7 @@ dependencies {
     implementation project(':hooktool-reflect')
     implementation project(':hooktool-shell')
     implementation project(':hooktool-utils')
+    implementation project(':hooktool-xposed')
+    implementation project(':hooktool-res')
+    compileOnly libs.xposed
 }

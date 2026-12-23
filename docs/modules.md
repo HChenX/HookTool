@@ -1,51 +1,46 @@
 # 模块与依赖
 
-HookTool 4.0.0 按能力拆分为多个库，按需引入即可。
+HookTool 按能力划分为多个组件库：可以整组引入，也可以只引入需要的部分。
 
-## 模块列表
+## 组件
 
-| 模块 | 语言 | 依赖 | 用途 |
+| 组件 | 语言 | 依赖 | 用途 |
 |---|---|---|---|
-| `hooktool-reflect` | Java | 无 | 反射查找与调用，纯 JVM |
-| `hooktool-common` | Java | 无 | 配置、日志、宿主环境接口 |
-| `hooktool-xposed` | Java | reflect、common、libxposed | Hook 引擎与模块入口 |
-| `hooktool-res` | Java | xposed、reflect、common | 资源注入 |
-| `hooktool-shell` | Java | common | Shell 命令执行 |
+| `hooktool-reflect` | Java | — | 反射查找与调用，纯 JVM |
+| `hooktool-common` | Java | — | 配置、日志、宿主环境接口 |
+| `hooktool-xposed` | Java | common、reflect | Hook 引擎与模块入口 |
+| `hooktool-res` | Java | xposed、reflect、common | 资源注入与运行时替换 |
+| `hooktool-shell` | Java | common | Shell 会话与命令 |
 | `hooktool-utils` | Java | reflect、common | 设备、包、配置、界面工具 |
 | `hooktool-kt` | Kotlin | xposed、reflect | Kotlin Hook DSL |
 | `hooktool-bom` | — | — | 版本对齐 |
 
-只有 `hooktool-kt` 会引入 Kotlin 运行时。
-
 ## 依赖方向
 
-```
-hooktool-kt ──> hooktool-xposed ──> hooktool-common（api）
-      │                  └────────> hooktool-reflect（implementation）
-      └─> hooktool-reflect（api）
+箭头指向被依赖方。
 
-hooktool-res   ──> hooktool-xposed + hooktool-reflect + hooktool-common
+```
+hooktool-kt ──> hooktool-xposed ──> hooktool-common
+      │                └────────> hooktool-reflect
+      └─> hooktool-reflect
+
+hooktool-res   ──> hooktool-xposed、hooktool-reflect、hooktool-common
 hooktool-shell ──> hooktool-common
-hooktool-utils ──> hooktool-reflect + hooktool-common
+hooktool-utils ──> hooktool-reflect、hooktool-common
 ```
 
-## 依赖边界
-
-| 模块 | 直接依赖 | 原因 |
-|---|---|---|
-| `hooktool-xposed` | common、reflect | 日志与配置属于模块编写契约；反射仅内部使用 |
-| `hooktool-res` | xposed、reflect、common | 需要安装资源 Hook、调用反射、写日志 |
-| `hooktool-shell` | common | 只需要日志 |
-| `hooktool-utils` | reflect、common | 需要反射读取系统字段，并写日志 |
-| `hooktool-kt` | xposed、reflect | DSL 只用到 Hook API 与反射，工具库按需另行引入 |
-
-`hooktool-kt` 不引入 res、shell、utils，需要这些能力时单独添加。
+- `hooktool-kt` 以 `api` 暴露 `hooktool-xposed` 与 `hooktool-reflect`。
+- `hooktool-xposed` 以 `api` 暴露 `hooktool-common`，并在内部以 `implementation` 使用 `hooktool-reflect`。
+- `hooktool-kt` 不带 `hooktool-res`、`hooktool-shell`、`hooktool-utils`，需要时另行引入。
+- 只有 `hooktool-kt` 依赖 `kotlin-stdlib`；其余模块的 POM 与 Gradle module metadata 由 `verifyNoKotlinMetadata` 门禁保证不含 Kotlin 依赖。
+- `hooktool-reflect` 的运行期依赖不得包含 Android 或 libxposed（`verifyNoFrameworkDeps`）。
+- `io.github.libxposed:api` 由使用方以 `compileOnly` 声明，运行期由框架提供。
 
 ## 按场景选择
 
 | 场景 | 依赖 |
 |---|---|
-| 编写完整 Xposed 模块 | `hooktool-xposed` + `hooktool-reflect` |
+| 编写完整 Xposed 模块（Java） | `hooktool-xposed` + `hooktool-reflect` |
 | 编写 Kotlin 模块 | `hooktool-kt` |
 | 只做反射调用 | `hooktool-reflect` |
 | 只执行 Shell 命令 | `hooktool-shell` |
@@ -63,6 +58,4 @@ compileOnly     'io.github.libxposed:api:102.0.0'
 implementation platform('com.github.HChenX.HookTool:hooktool-bom:4.0.0')
 ```
 
-`io.github.libxposed:api` 需由使用方自行声明为 `compileOnly`，运行期由框架提供。
-
-每个模块同时发布 `-sources.jar`，在 IDE 中可直接查看源码。
+每个组件同时发布 `-sources.jar`，在 IDE 中可直接查看源码。

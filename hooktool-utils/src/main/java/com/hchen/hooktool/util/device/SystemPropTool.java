@@ -24,6 +24,8 @@ import androidx.annotation.Nullable;
 import com.hchen.hooktool.log.AndroidLog;
 import com.hchen.hooktool.reflect.Reflect;
 
+import java.lang.reflect.Method;
+
 /**
  * Android 系统属性（SystemProperties）操作工具类。
  *
@@ -31,34 +33,70 @@ import com.hchen.hooktool.reflect.Reflect;
  */
 public final class SystemPropTool {
     private static final String TAG = "SystemPropTool";
-    private static final Class<?> PROP_CLASS;
+    private static final String PROP_CLASS_NAME = "android.os.SystemProperties";
 
-    static {
-        Class<?> clazz = null;
-        try {
-            clazz = Reflect.findClass("android.os.SystemProperties");
-        } catch (Throwable e) {
-            AndroidLog.logW(TAG, "android.os.SystemProperties unavailable; property APIs will be no-ops.", e);
-        }
-        PROP_CLASS = clazz;
-    }
+    private static final Class<?>[] SIG_STRING = {String.class};
+    private static final Class<?>[] SIG_STRING_STRING = {String.class, String.class};
+    private static final Class<?>[] SIG_STRING_BOOLEAN = {String.class, boolean.class};
+    private static final Class<?>[] SIG_STRING_INT = {String.class, int.class};
+    private static final Class<?>[] SIG_STRING_LONG = {String.class, long.class};
+
+    private static final Class<?> PROP_CLASS = findPropClass();
+    private static final Method METHOD_GET_BOOLEAN = findMethod("getBoolean", SIG_STRING_BOOLEAN);
+    private static final Method METHOD_GET_INT = findMethod("getInt", SIG_STRING_INT);
+    private static final Method METHOD_GET_LONG = findMethod("getLong", SIG_STRING_LONG);
+    private static final Method METHOD_GET_STRING_STRING = findMethod("get", SIG_STRING_STRING);
+    private static final Method METHOD_GET_STRING = findMethod("get", SIG_STRING);
+    private static final Method METHOD_SET = findMethod("set", SIG_STRING_STRING);
 
     private SystemPropTool() {
     }
 
     /**
-     * 统一的反射调用入口：任何反射失败（方法缺失、访问受限等）都捕获并降级为 {@code null}，由各 getProp 方法回退到默认值，不向上抛出。
+     * 解析 {@code android.os.SystemProperties} 类；失败时记录日志并返回 {@code null}，后续属性读写降级为默认值。
+     */
+    @Nullable
+    private static Class<?> findPropClass() {
+        try {
+            return Reflect.findClass(PROP_CLASS_NAME);
+        } catch (Throwable e) {
+            AndroidLog.logW(TAG, "android.os.SystemProperties unavailable; property APIs will be no-ops.", e);
+            return null;
+        }
+    }
+
+    /**
+     * 解析并缓存 SystemProperties 的静态方法，避免每次读取系统属性都重新查找。
      *
-     * @param methodName 目标 SystemProperties 方法名
-     * @param types      参数类型数组
-     * @param args       实际参数
+     * @param methodName 目标方法名
+     * @param types      参数类型
+     * @return 解析成功的方法；类或方法不可用时返回 {@code null}
+     */
+    @Nullable
+    private static Method findMethod(@NonNull String methodName, @NonNull Class<?>[] types) {
+        if (PROP_CLASS == null) return null;
+        try {
+            return Reflect.findMethodExact(PROP_CLASS, methodName, (Object[]) types);
+        } catch (Throwable e) {
+            AndroidLog.logW(TAG, "SystemProperties." + methodName + "() is unavailable; related APIs will use defaults.", e);
+            return null;
+        }
+    }
+
+    /**
+     * 统一的反射调用入口：反射失败时记录日志并返回 {@code null}，由各 getProp 方法回退到默认值，不向上抛出。
+     *
+     * @param method 已解析的方法；为 {@code null} 时直接返回 {@code null}
+     * @param args   实际参数
      * @return 反射调用返回值；失败或 void 方法返回 {@code null}
      */
-    private static Object callProp(@NonNull String methodName, @NonNull Class<?>[] types, @NonNull Object... args) {
+    @Nullable
+    private static Object callProp(@Nullable Method method, @NonNull Object... args) {
+        if (method == null) return null;
         try {
-            return Reflect.callStaticMethodWithTypes(PROP_CLASS, methodName, types, args);
+            return Reflect.callStaticMethod(method, args);
         } catch (Throwable e) {
-            AndroidLog.logW(TAG, "SystemProperties." + methodName + "() reflection failed.", e);
+            AndroidLog.logW(TAG, "SystemProperties." + method.getName() + "() reflection failed.", e);
             return null;
         }
     }
@@ -71,8 +109,7 @@ public final class SystemPropTool {
      * @return 属性的布尔值
      */
     public static boolean getProp(@NonNull String key, boolean def) {
-        if (PROP_CLASS == null) return def;
-        Object v = callProp("getBoolean", new Class[]{String.class, boolean.class}, key, def);
+        Object v = callProp(METHOD_GET_BOOLEAN, key, def);
         return v instanceof Boolean b ? b : def;
     }
 
@@ -84,8 +121,7 @@ public final class SystemPropTool {
      * @return 属性的整型值
      */
     public static int getProp(@NonNull String key, int def) {
-        if (PROP_CLASS == null) return def;
-        Object v = callProp("getInt", new Class[]{String.class, int.class}, key, def);
+        Object v = callProp(METHOD_GET_INT, key, def);
         return v instanceof Integer i ? i : def;
     }
 
@@ -97,8 +133,7 @@ public final class SystemPropTool {
      * @return 属性的长整型值
      */
     public static long getProp(@NonNull String key, long def) {
-        if (PROP_CLASS == null) return def;
-        Object v = callProp("getLong", new Class[]{String.class, long.class}, key, def);
+        Object v = callProp(METHOD_GET_LONG, key, def);
         return v instanceof Long l ? l : def;
     }
 
@@ -111,8 +146,7 @@ public final class SystemPropTool {
      */
     @Nullable
     public static String getProp(@NonNull String key, @Nullable String def) {
-        if (PROP_CLASS == null) return def;
-        Object v = callProp("get", new Class[]{String.class, String.class}, key, def);
+        Object v = callProp(METHOD_GET_STRING_STRING, key, def);
         return v instanceof String s ? s : def;
     }
 
@@ -124,8 +158,7 @@ public final class SystemPropTool {
      */
     @NonNull
     public static String getProp(@NonNull String key) {
-        if (PROP_CLASS == null) return "";
-        Object v = callProp("get", new Class[]{String.class}, key);
+        Object v = callProp(METHOD_GET_STRING, key);
         return v instanceof String s ? s : "";
     }
 
@@ -138,14 +171,10 @@ public final class SystemPropTool {
      */
     @NonNull
     public static String getProp(@NonNull String key, @Nullable ClassLoader classLoader) {
+        if (classLoader == null) return getProp(key);
         try {
-            Class<?> propClass = Reflect.findClass("android.os.SystemProperties", classLoader);
-            Object v = Reflect.callStaticMethodWithTypes(
-                propClass,
-                "get",
-                new Class[]{String.class},
-                key
-            );
+            Class<?> propClass = Reflect.findClass(PROP_CLASS_NAME, classLoader);
+            Object v = Reflect.callStaticMethodWithTypes(propClass, "get", SIG_STRING, key);
             return v instanceof String s ? s : "";
         } catch (Throwable e) {
             AndroidLog.logW(TAG, "SystemProperties.get(String) reflection failed with custom class loader.", e);
@@ -160,7 +189,6 @@ public final class SystemPropTool {
      * @param value 要设置的属性值
      */
     public static void setProp(@NonNull String key, @Nullable String value) {
-        if (PROP_CLASS == null) return;
-        callProp("set", new Class[]{String.class, String.class}, key, value);
+        callProp(METHOD_SET, key, value);
     }
 }

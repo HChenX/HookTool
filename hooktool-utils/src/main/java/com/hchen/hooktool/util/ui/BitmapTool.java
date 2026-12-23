@@ -62,8 +62,8 @@ public final class BitmapTool {
      */
     @NonNull
     public static Bitmap drawableToBitmap(@NonNull Drawable drawable) {
-        if (drawable instanceof BitmapDrawable) {
-            Bitmap bitmap = ((BitmapDrawable) drawable).getBitmap();
+        if (drawable instanceof BitmapDrawable bitmapDrawable) {
+            Bitmap bitmap = bitmapDrawable.getBitmap();
             if (bitmap != null) {
                 return bitmap;
             }
@@ -118,7 +118,6 @@ public final class BitmapTool {
         final RectF rectF = new RectF(rect);
 
         paint.setAntiAlias(true);
-        canvas.drawARGB(0, 0, 0, 0);
         paint.setColor(ROUND_RECT_COLOR);
         canvas.drawRoundRect(rectF, radius, radius, paint);
 

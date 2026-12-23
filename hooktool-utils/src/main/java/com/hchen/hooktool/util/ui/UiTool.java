@@ -243,16 +243,7 @@ public final class UiTool {
      */
     @NonNull
     public static Point getMaximumScreenSize(@NonNull WindowManager windowManager) {
-        try {
-            Point point = new Point();
-            Rect bounds = windowManager.getMaximumWindowMetrics().getBounds();
-            point.x = bounds.width();
-            point.y = bounds.height();
-            return point;
-        } catch (Throwable e) {
-            AndroidLog.logD(TAG, "getMaximumScreenSize failed, returning (0, 0).", e);
-            return new Point();
-        }
+        return getWindowSize(windowManager, true, "getMaximumScreenSize");
     }
 
     /**
@@ -274,14 +265,18 @@ public final class UiTool {
      */
     @NonNull
     public static Point getCurrentWindowSize(@NonNull WindowManager windowManager) {
+        return getWindowSize(windowManager, false, "getCurrentWindowSize");
+    }
+
+    @NonNull
+    private static Point getWindowSize(@NonNull WindowManager windowManager, boolean maximum,
+                                       @NonNull String methodName) {
         try {
-            Point point = new Point();
-            Rect bounds = windowManager.getCurrentWindowMetrics().getBounds();
-            point.x = bounds.width();
-            point.y = bounds.height();
-            return point;
+            Rect bounds = (maximum ? windowManager.getMaximumWindowMetrics()
+                : windowManager.getCurrentWindowMetrics()).getBounds();
+            return new Point(bounds.width(), bounds.height());
         } catch (Throwable e) {
-            AndroidLog.logD(TAG, "getCurrentWindowSize failed, returning (0, 0).", e);
+            AndroidLog.logD(TAG, methodName + " failed, returning (0, 0).", e);
             return new Point();
         }
     }
@@ -295,7 +290,7 @@ public final class UiTool {
     @Nullable
     public static WindowManager getWindowManager(@NonNull Context context) {
         Object service = context.getSystemService(Context.WINDOW_SERVICE);
-        return service instanceof WindowManager ? (WindowManager) service : null;
+        return service instanceof WindowManager windowManager ? windowManager : null;
     }
 
     /**

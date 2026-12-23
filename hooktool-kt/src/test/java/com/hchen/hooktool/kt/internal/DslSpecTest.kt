@@ -21,16 +21,31 @@ package com.hchen.hooktool.kt.internal
 import com.hchen.hooktool.kt.ClassScope
 import com.hchen.hooktool.kt.HookGroup
 import com.hchen.hooktool.kt.MissingPolicy
+import com.hchen.hooktool.kt.AfterScope
+import com.hchen.hooktool.kt.BeforeScope
+import com.hchen.hooktool.kt.argAs
+import com.hchen.hooktool.kt.argOrNull
+import com.hchen.hooktool.kt.hook
+import com.hchen.hooktool.kt.resultAs
+import com.hchen.hooktool.kt.thisAs
+import com.hchen.hooktool.hook.HookRegistry
 import com.hchen.hooktool.reflect.ReflectException
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 
+import java.lang.reflect.Executable
 import java.lang.reflect.Method
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * DSL 声明阶段的测试。
@@ -38,6 +53,12 @@ import java.lang.reflect.Method
  * @author 焕晨HChen
  */
 class DslSpecTest {
+
+    @BeforeEach
+    fun resetSharedState() {
+        GroupIds.reset()
+        HookRegistry.clear()
+    }
 
     private fun spec(block: ClassScope.() -> Unit): ClassSpec {
         val spec = ClassSpec("com.example.Target", null, null)
@@ -220,6 +241,284 @@ class DslSpecTest {
         assertTrue(group.report().missing.isEmpty())
     }
 
+    // ------------------------------ new entries ------------------------------
+
+    @Test
+    fun reifiedHookEntryInstallsMembers() {
+        val env = FakeXposedEnv().activate()
+        try {
+            val group = hook<Stub> { method("onCreate") { } }
+            assertEquals(1, group.report().installed.size)
+            assertTrue(group.report().installed[0].contains("onCreate"))
+            assertEquals(1, env.handles.size)
+            group.unhook()
+        } finally {
+            GroupIds.reset()
+            HookRegistry.clear()
+        }
+    }
+
+    @Test
+    fun kClassHookEntryInstallsMembers() {
+        val env = FakeXposedEnv().activate()
+        try {
+            val group = hook(Stub::class) { method("onCreate") { } }
+            assertEquals(1, group.report().installed.size)
+            assertEquals(1, env.handles.size)
+            group.unhook()
+        } finally {
+            GroupIds.reset()
+            HookRegistry.clear()
+        }
+    }
+
+    @Test
+    fun executableHookEntryInstallsMethod() {
+        val env = FakeXposedEnv().activate()
+        try {
+            val method = Stub::class.java.getDeclaredMethod("onCreate")
+            val group = hook(method) { }
+            assertEquals(1, group.report().installed.size)
+            assertEquals(1, env.handles.size)
+            assertEquals(method, env.handles[0].getExecutable())
+            group.unhook()
+        } finally {
+            GroupIds.reset()
+            HookRegistry.clear()
+        }
+    }
+
+    @Test
+    fun executableHookEntryInstallsConstructor() {
+        val env = FakeXposedEnv().activate()
+        try {
+            val constructor = Stub::class.java.getDeclaredConstructor()
+            val group = hook(constructor) { }
+            assertEquals(1, group.report().installed.size)
+            assertEquals(1, env.handles.size)
+            group.unhook()
+        } finally {
+            GroupIds.reset()
+            HookRegistry.clear()
+        }
+    }
+
+    // ------------------------- one-line member shortcuts -------------------------
+
+    @Test
+    fun returnResultShortcutBehavesLikeBeforeSkipWith() {
+        val spec = spec { method("a") { returnResult(42) } }
+        val member = spec.members[0]
+        assertNotNull(member.before)
+        assertNull(member.after)
+        val frame = RecordingFrame()
+        member.before!!.invoke(frame)
+        assertTrue(frame.skipped)
+        assertEquals(42, frame.skipValue)
+    }
+
+    @Test
+    fun doNothingShortcutBehavesLikeBeforeSkip() {
+        val spec = spec { method("a") { doNothing() } }
+        val frame = RecordingFrame()
+        spec.members[0].before!!.invoke(frame)
+        assertTrue(frame.skipped)
+        assertNull(frame.skipValue)
+    }
+
+    @Test
+    fun replaceArgShortcutSetsArgumentInBefore() {
+        val spec = spec { method("a") { replaceArg(0, "changed") } }
+        val frame = RecordingFrame(args = arrayOf("old"))
+        spec.members[0].before!!.invoke(frame)
+        assertEquals("changed", frame.arg(0))
+    }
+
+    @Test
+    fun returnResultShortcutSkipsProceedAndAfter() {
+        val env = FakeXposedEnv().activate()
+        try {
+            var afterRan = false
+            val group = hook(Stub::class.java) {
+                method("onCreate") {
+                    returnResult("blocked")
+                    after { afterRan = true }
+                }
+            }
+            val chain = FakeChain(Stub::class.java.getDeclaredMethod("onCreate"), arrayOf())
+            val result = env.builders.single().hooker!!.intercept(chain.chain)
+            assertEquals("blocked", result)
+            assertFalse(chain.proceeded)
+            assertFalse(afterRan)
+            group.unhook()
+        } finally {
+            GroupIds.reset()
+            HookRegistry.clear()
+        }
+    }
+
+    @Test
+    fun replaceArgShortcutRewritesArgumentForProceed() {
+        val env = FakeXposedEnv().activate()
+        try {
+            val group = hook(Stub::class.java) {
+                method("greet", String::class) { replaceArg(0, "changed") }
+            }
+            val chain = FakeChain(Stub::class.java.getDeclaredMethod("greet", String::class.java), arrayOf("old"))
+            env.builders.single().hooker!!.intercept(chain.chain)
+            assertEquals("changed", chain.proceededArgs!![0])
+            group.unhook()
+        } finally {
+            GroupIds.reset()
+            HookRegistry.clear()
+        }
+    }
+
+    // ------------------------------ stable groupId ------------------------------
+
+    @Test
+    fun defaultGroupIdIsStableAcrossDeclarationOrder() {
+        val first = spec {
+            method("run", Int::class) { }
+            method("stop") { }
+            classInitializer { }
+        }
+        val reversed = spec {
+            classInitializer { }
+            method("stop") { }
+            method("run", Int::class) { }
+        }
+        assertEquals(GroupIds.defaultId(first), GroupIds.defaultId(reversed))
+        assertTrue(GroupIds.defaultId(first).startsWith("hook:"))
+        assertNotEquals(GroupIds.defaultId(first), GroupIds.defaultId(spec { method("run", Int::class) { } }))
+    }
+
+    @Test
+    fun explicitGroupIdIsUsed() {
+        val env = FakeXposedEnv().activate()
+        try {
+            val group = hook(Stub::class.java) {
+                groupId("explicit-group")
+                method("onCreate") { }
+            }
+            assertEquals("explicit-group", group.id)
+            group.unhook()
+        } finally {
+            GroupIds.reset()
+            HookRegistry.clear()
+        }
+    }
+
+    @Test
+    fun duplicateDefaultGroupIdIsIndexed() {
+        val env = FakeXposedEnv().activate()
+        try {
+            val first = hook(Stub::class.java) { method("dispatch") { } }
+            val second = hook(Stub::class.java) { method("dispatch") { } }
+            assertEquals(first.id + "#2", second.id)
+            assertNotEquals(first.id, second.id)
+            first.unhook()
+            second.unhook()
+        } finally {
+            GroupIds.reset()
+            HookRegistry.clear()
+        }
+    }
+
+    // ---------------------------- failure rollback ----------------------------
+
+    @Test
+    fun installFailureRollsBackInstalledHooks() {
+        val env = FakeXposedEnv().activate()
+        val spec = ClassSpec(null, Stub::class.java, null)
+        ClassScope(spec).apply {
+            method("onCreate") { }
+            method("absent") { }
+        }
+
+        val error = assertThrows(ReflectException::class.java) { Installer.install(spec) }
+
+        assertEquals(ReflectException.Kind.METHOD_NOT_FOUND, error.kind())
+        assertEquals(1, env.handles.size)
+        assertEquals(1, env.handles[0].unhookCount)
+        assertEquals(0, HookRegistry.getActiveCount())
+    }
+
+    // ------------------------------- extensions -------------------------------
+
+    @Test
+    fun argOrNullReturnsNullForOutOfRangeOrWrongType() {
+        val frame = RecordingFrame(args = arrayOf("value", 3))
+        assertEquals("value", frame.argOrNull<String>(0))
+        assertNull(frame.argOrNull<String>(1))
+        assertNull(frame.argOrNull<String>(-1))
+        assertNull(frame.argOrNull<String>(2))
+        assertThrows(IndexOutOfBoundsException::class.java) { frame.argAs<String>(-1) }
+    }
+
+    @Test
+    fun typedAccessorsShareSafeCastSemantics() {
+        val frame = RecordingFrame(args = arrayOf("value"), target = "target", result = "result")
+        assertEquals("value", frame.argAs<String>(0))
+        assertNull(frame.argAs<Int>(0))
+        assertEquals("result", frame.resultAs<String>())
+        assertNull(frame.resultAs<Int>())
+        assertEquals("target", frame.thisAs<String>())
+        assertNull(frame.thisAs<Int>())
+    }
+
+    // --------------------------- concurrency safety ---------------------------
+
+    @Test
+    fun concurrentSaveStateRunsHandlerOnce() {
+        val group = HookGroup("concurrent-save")
+        val runs = AtomicInteger()
+        group.setReloadHandlers({ state ->
+            runs.incrementAndGet()
+            state["count"] = 1
+        }, null)
+        val threads = 8
+        val start = CountDownLatch(1)
+        val done = CountDownLatch(threads)
+        repeat(threads) {
+            Thread {
+                start.await()
+                group.saveState(mutableMapOf())
+                done.countDown()
+            }.start()
+        }
+        start.countDown()
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        assertEquals(1, runs.get())
+    }
+
+    @Test
+    fun concurrentUnhookCallsHandleOnce() {
+        val env = FakeXposedEnv().activate()
+        try {
+            val group = hook(Stub::class.java) { method("onCreate") { } }
+            val handle = env.handles.single()
+            val threads = 8
+            val start = CountDownLatch(1)
+            val done = CountDownLatch(threads)
+            repeat(threads) {
+                Thread {
+                    start.await()
+                    group.unhook()
+                    done.countDown()
+                }.start()
+            }
+            start.countDown()
+            assertTrue(done.await(5, TimeUnit.SECONDS))
+            assertEquals(1, handle.unhookCount)
+            group.unhook()
+            assertEquals(1, handle.unhookCount)
+        } finally {
+            GroupIds.reset()
+            HookRegistry.clear()
+        }
+    }
+
     private fun stubMethod(name: String): Method =
         Stub::class.java.getDeclaredMethod(name)
 
@@ -228,5 +527,36 @@ class DslSpecTest {
         fun onCreate() = Unit
 
         fun dispatch() = Unit
+
+        fun greet(name: String) = name
+    }
+
+    private class RecordingFrame(
+        private val args: Array<Any?> = arrayOf("arg"),
+        target: Any? = null,
+        override var result: Any? = null,
+    ) : BeforeScope, AfterScope {
+        override val method: Executable = Stub::class.java.getDeclaredMethod("onCreate")
+        override val thisObject: Any? = target
+        override val argCount: Int get() = args.size
+        override fun arg(index: Int): Any? = args[index]
+        override fun setArg(index: Int, value: Any?) {
+            args[index] = value
+        }
+        override var data: Any? = null
+        var skipped: Boolean = false
+        var skipValue: Any? = null
+        var thrown: Throwable? = null
+        override fun skip() {
+            skipped = true
+        }
+        override fun skipWith(value: Any?) {
+            skipped = true
+            skipValue = value
+        }
+        override fun throwIt(throwable: Throwable) {
+            thrown = throwable
+        }
+        override val throwable: Throwable? get() = null
     }
 }

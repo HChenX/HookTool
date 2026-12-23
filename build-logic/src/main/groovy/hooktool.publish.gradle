@@ -1,5 +1,15 @@
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
+import org.w3c.dom.Document
+import org.w3c.dom.Element
+import org.w3c.dom.Node
+import org.w3c.dom.NodeList
+
+import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.transform.OutputKeys
+import javax.xml.transform.TransformerFactory
+import javax.xml.transform.dom.DOMSource
+import javax.xml.transform.stream.StreamResult
 
 plugins {
     id 'maven-publish'
@@ -13,17 +23,99 @@ version = rootProject.ext.hooktoolVersion
 // 依赖在任务主体执行完之后才写入，所以改写必须放在 doLast 中。
 def kotlinModule = project.name.endsWith('-kt')
 
+// --------------------------- 结构化解析辅助 ---------------------------
+
+private static Document parseXmlFile(File file) {
+    def factory = DocumentBuilderFactory.newInstance()
+    factory.setNamespaceAware(true)
+    factory.setFeature('http://apache.org/xml/features/disallow-doctype-decl', true)
+    factory.setFeature('http://xml.org/sax/features/external-general-entities', false)
+    factory.setFeature('http://xml.org/sax/features/external-parameter-entities', false)
+    factory.setXIncludeAware(false)
+    factory.setExpandEntityReferences(false)
+    return factory.newDocumentBuilder().parse(file)
+}
+
+private static boolean isKotlinGroup(String value) {
+    return value != null && value.trim() == 'org.jetbrains.kotlin'
+}
+
+private static List<Element> dependencyElements(Document document) {
+    NodeList nodes = document.getElementsByTagNameNS('*', 'dependency')
+    List<Element> dependencies = new ArrayList<>()
+    for (int i = 0; i < nodes.getLength(); i++) {
+        if (nodes.item(i) instanceof Element) {
+            dependencies.add((Element) nodes.item(i))
+        }
+    }
+    return dependencies
+}
+
+private static String directChildText(Element element, String localName) {
+    NodeList children = element.getChildNodes()
+    for (int i = 0; i < children.getLength(); i++) {
+        Node node = children.item(i)
+        if (node.getNodeType() != Node.ELEMENT_NODE) continue
+        Element child = (Element) node
+        String name = child.getLocalName() != null ? child.getLocalName() : child.getNodeName()
+        if (name == localName) {
+            return child.getTextContent().trim()
+        }
+    }
+    return null
+}
+
+private static boolean pomHasKotlinDependency(Document document) {
+    for (Element dependency : dependencyElements(document)) {
+        if (isKotlinGroup(directChildText(dependency, 'groupId'))) {
+            return true
+        }
+    }
+    return false
+}
+
+private static boolean metadataHasKotlinDependency(Object json) {
+    if (!(json instanceof Map)) return false
+    Object variants = ((Map) json).get('variants')
+    if (!(variants instanceof List)) return false
+    for (Object variant : (List) variants) {
+        if (!(variant instanceof Map)) continue
+        Object dependencies = ((Map) variant).get('dependencies')
+        if (!(dependencies instanceof List)) continue
+        for (Object dependency : (List) dependencies) {
+            if (dependency instanceof Map && isKotlinGroup(String.valueOf(((Map) dependency).get('group')))) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+private static void writeXmlFile(Document document, File file) {
+    def transformer = TransformerFactory.newInstance().newTransformer()
+    transformer.setOutputProperty(OutputKeys.ENCODING, 'UTF-8')
+    transformer.setOutputProperty(OutputKeys.INDENT, 'yes')
+    transformer.setOutputProperty('{http://xml.apache.org/xslt}indent-amount', '4')
+    transformer.transform(new DOMSource(document), new StreamResult(file))
+}
+
+// --------------------------- 发布元数据清理 ---------------------------
+
 if (!kotlinModule) {
     tasks.withType(GenerateMavenPom).configureEach { task ->
         task.doLast {
             def pomFile = task.destination
             if (!pomFile.exists()) return
-            def original = pomFile.getText('UTF-8')
-            def cleaned = original.replaceAll(
-                    /(?s)\s*<dependency>\s*<groupId>org\.jetbrains\.kotlin<\/groupId>.*?<\/dependency>/,
-                    '')
-            if (cleaned != original) {
-                pomFile.setText(cleaned, 'UTF-8')
+            Document document = parseXmlFile(pomFile)
+            boolean removed = false
+            for (Element dependency : dependencyElements(document)) {
+                if (isKotlinGroup(directChildText(dependency, 'groupId'))) {
+                    dependency.getParentNode().removeChild(dependency)
+                    removed = true
+                }
+            }
+            if (removed) {
+                writeXmlFile(document, pomFile)
             }
         }
     }
@@ -35,9 +127,11 @@ if (!kotlinModule) {
             def json = new JsonSlurper().parseText(file.getText('UTF-8'))
             boolean removed = false
             json.variants.each { variant ->
-                def dependencies = variant.dependencies
+                def dependencies = variant instanceof Map ? variant.get('dependencies') : null
                 if (dependencies instanceof List) {
-                    if (dependencies.removeAll { it instanceof Map && it.group == 'org.jetbrains.kotlin' }) {
+                    if (dependencies.removeAll { dependency ->
+                        dependency instanceof Map && isKotlinGroup(String.valueOf(dependency.get('group')))
+                    }) {
                         removed = true
                     }
                 }
@@ -48,7 +142,7 @@ if (!kotlinModule) {
         }
     }
 
-    // 校验发布产物中不含 Kotlin 依赖。
+    // 校验发布产物中不含 Kotlin 依赖（结构化遍历，不做字符串匹配）。
     def pomFileProvider = layout.buildDirectory.file('publications/release/pom-default.xml')
     def moduleFileProvider = layout.buildDirectory.file('publications/release/module.json')
     def verifyMetadata = tasks.register('verifyNoKotlinMetadata') {
@@ -56,17 +150,19 @@ if (!kotlinModule) {
         description = '校验发布产物的元数据中不存在 Kotlin 依赖。'
         dependsOn 'generatePomFileForReleasePublication', 'generateMetadataFileForReleasePublication'
         doLast {
-            [pomFileProvider.get().asFile, moduleFileProvider.get().asFile].each { file ->
+            File pomFile = pomFileProvider.get().asFile
+            File moduleFile = moduleFileProvider.get().asFile
+            [pomFile, moduleFile].each { file ->
                 if (!file.exists()) {
                     throw new GradleException("Missing publish metadata for '${project.name}': " + file)
                 }
-                // 精确匹配依赖组名：kotlinx 等以 org.jetbrains.kotlin 开头的组属于合法依赖。
-                String text = file.getText('UTF-8')
-                boolean hasKotlinDependency = text.contains('<groupId>org.jetbrains.kotlin</groupId>')
-                        || text.contains('"group": "org.jetbrains.kotlin"')
-                if (hasKotlinDependency) {
-                    throw new GradleException("Module '${project.name}' publishes a Kotlin dependency: " + file)
-                }
+            }
+            if (pomHasKotlinDependency(parseXmlFile(pomFile))) {
+                throw new GradleException("Module '${project.name}' publishes a Kotlin dependency in POM: " + pomFile)
+            }
+            def moduleJson = new JsonSlurper().parseText(moduleFile.getText('UTF-8'))
+            if (metadataHasKotlinDependency(moduleJson)) {
+                throw new GradleException("Module '${project.name}' publishes a Kotlin dependency in Gradle metadata: " + moduleFile)
             }
         }
     }

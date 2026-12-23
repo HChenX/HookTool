@@ -1,6 +1,6 @@
 # Java 使用指南
 
-## 引入依赖
+## 依赖
 
 ```groovy
 implementation 'com.github.HChenX.HookTool:hooktool-xposed:4.0.0'
@@ -8,14 +8,14 @@ implementation 'com.github.HChenX.HookTool:hooktool-reflect:4.0.0'
 compileOnly     'io.github.libxposed:api:102.0.0'
 ```
 
-`hooktool-xposed` 已带上 `hooktool-common`，可直接使用 `HookConfig` 与 `AndroidLog`。
+`hooktool-xposed` 已带入 `hooktool-common`，可直接使用 `HookConfig` 与 `AndroidLog`。
 
-## 模块入口
+## 模块入口 ModuleEntrance
 
-继承 `ModuleEntrance`，在 `loadConfig` 中完成全局配置：
+继承 `ModuleEntrance`：`loadConfig()` 做全局配置，`handlePackageReady()` 安装 Hook。
 
 ```java
-public class MyEntrance extends ModuleEntrance {
+public final class MyEntrance extends ModuleEntrance {
     @Override
     public void loadConfig() {
         HookConfig.setLogTag("MyModule");
@@ -30,11 +30,13 @@ public class MyEntrance extends ModuleEntrance {
 }
 ```
 
-`ModuleEntrance` 负责分发框架回调、注入类加载器与处理热更新；回调不做去重，同一包重复触发时需要自行保证安装逻辑幂等。
+`ModuleEntrance` 负责转发框架回调并维护默认 ClassLoader。框架可能对同一包重复触发回调，安装逻辑需要自行保证幂等。`skipPackages()` 返回要跳过的包名集合。
 
-## 业务分包
+可覆写的回调：`handleModuleLoaded`、`handlePackageLoaded`、`handlePackageReady`、`handleApplicationCreated`、`handleSystemServerStarting`、`handleHotReloading`、`handleHotReloadingFailed`、`handleHotReloaded`。
 
-继承 `AbsModule` 可按类拆分业务，每个实例独立管理自己的生命周期：
+## 业务分包 AbsModule
+
+`AbsModule` 按类组织业务：
 
 ```java
 public class MyHooks extends AbsModule {
@@ -50,7 +52,7 @@ public class MyHooks extends AbsModule {
 }
 ```
 
-`AbsModule` 不接收框架回调，需要在入口里创建实例并转发，否则 `onPackageReady` 永远不会执行：
+`AbsModule` 不接收框架回调：需在入口里创建实例并显式转发，否则 `onPackageReady` 永远不会执行。
 
 ```java
 private final MyHooks myHooks = new MyHooks();
@@ -71,65 +73,80 @@ public void handleHotReloaded(@NonNull HotReloadedParam param, @NonNull ClassLoa
 }
 ```
 
+## HookConfig
+
+`HookConfig` 通过静态 setter 设置全局配置：`setLogTag` / `setLogLevel` / `setPrefsName` / `setLogExpandPaths` / `setLogExpandIgnoreClassNames` / `setHookSuccessLogEnabled`。
+
+集合配置保存的是不可变快照：setter 会复制传入的集合，getter 直接返回那个不可变集合（`Set`）。不要修改返回值，要改就再次调用 setter。
+
+```java
+HookConfig.setLogExpandPaths(Set.of("com.example.hook"));
+Set<String> paths = HookConfig.getLogExpandPaths(); // 不可变快照
+```
+
 ## 安装 Hook
 
-`Hook` 是按名称安装 Hook 的门面，`hookMethod`、`hookConstructor` 的可变参数末尾固定为 `AbsHook` 实例，类名与 `Class` 两种写法等价。
+`Hook` 是按名称安装 Hook 的门面：`hookMethod`、`hookConstructor` 等的可变参数最后一项固定为 `AbsHook` 实例。
 
 ```java
 import static com.hchen.hooktool.hook.Hook.hookMethod;
 
-// 方法
+// 按 Class 安装
 hookMethod(Target.class, "greet", String.class, new AbsHook() {
     @Override
-    public void before() {
-        setArg(0, "hooktool");
-    }
+    public void before() { setArg(0, "hooktool"); }
 
     @Override
-    public void after() {
-        AndroidLog.logD("Demo", "返回值: " + getResult());
-    }
+    public void after() { AndroidLog.logD("Demo", "返回值: " + getResult()); }
 });
 
-// 构造函数
+// 按类名安装：使用默认 ClassLoader
+hookMethod("com.example.Target", "check", Context.class, int.class, hook);
+
+// 按类名安装：显式 ClassLoader
+hookMethod("com.example.Target", loader, "check", Context.class, int.class, hook);
+
 hookConstructor(Target.class, String.class, new AbsHook() { });
-
-// 静态初始化块
 hookClassInitializer(Target.class, new AbsHook() { });
-
-// 同名方法全部安装
 hookAllMethod(Target.class, "describe", new AbsHook() { });
 ```
+
+不带 `ClassLoader` 的类名重载以默认 ClassLoader 解析类名（`ReflectEnv`，`ModuleEntrance` 会自动设置）；带 `ClassLoader` 的类名重载直接使用你传入的 ClassLoader。
+
+**重载二义性**：`hookMethod(String className, String methodName, Object...)` 与 `hookMethod(String className, ClassLoader classLoader, String methodName, Object...)` 并存。第二参直接传 `null` 时两个重载都适用，会编译报错；要传空 ClassLoader 请先声明 `ClassLoader loader = null;` 再传，或写 `(ClassLoader) null`，只想用默认 ClassLoader 时不写这一参。
+
+`...IfExists` 系列（`hookMethodIfExists`、`hookConstructorIfExists`、`hookAllMethodIfExists`、`hookAllConstructorIfExists`、`hookClassInitializerIfExists`）在目标不存在时返回 `null`（数组版返回空数组），其余写法相同。已持有 `Method` 或 `Constructor` 时用 `Hook.hook(executable, hook)` 直接安装。
 
 常用工厂：
 
 ```java
-Hook.returnResult(100);   // 跳过原方法并返回指定值
+Hook.returnResult(100);   // 跳过原方法并返回指定值（不执行 after）
 Hook.doNothing();         // 跳过原方法并返回 null
 Hook.setArg(0, "value");  // 替换指定参数
 ```
-
-已持有 `Method` 或 `Constructor` 时用 `Hook.hook(executable, hook)` 直接安装；`hookAllMethod`、`hookAllConstructor`、`hookClassInitializer` 同样支持类名写法。
-
-目标不存在时使用 `hookMethodIfExists` 与 `hookConstructorIfExists`，返回 `null` 而不抛异常。
 
 ## Hook 生命周期
 
 | 阶段 | 说明 |
 |---|---|
-| `before()` | 原方法执行前，可修改参数或提前返回 |
-| `proceed(chain)` | 调用原方法，可自定义调用参数 |
-| `after()` | 原方法返回后，可替换返回值 |
-| `onThrow(stage, e)` | 任一阶段出错时回调，返回 `true` 表示异常已消费 |
+| `before()` | 原方法执行前：改参数、设置返回值 |
+| `proceed(chain)` | 原方法调用点；默认调用原方法，可自定义调用参数或直接返回 |
+| `after()` | 原方法返回后：读/改返回值 |
+| `onThrow(stage, e)` | 任一阶段抛异常时回调；返回 `true` 表示异常已消费 |
 
-两条容易混淆的语义：
+容易踩坑的语义：
 
 | 写法 | 原方法 | `after` |
 |---|---|---|
-| `before` 中调用 `setResult` | 不执行 | 不执行 |
-| 覆写 `proceed` 直接返回 | 不执行 | 执行 |
+| `before()` 中 `setResult(v)` | 不执行 | 不执行 |
+| 覆写 `proceed(chain)` 直接返回 v | 不执行 | 执行 |
+| `proceed(chain)` 抛异常、`onThrow` 未消费 | — | 执行（类似 `finally`），随后重新抛出该异常 |
 
-## 链式调用
+`onThrow` 返回 `true` 时不抛异常，继续进入 `after()`。`before()` 抛异常且未被消费时不会进入 `after()`。
+
+`getArgs()` 返回的是副本，改它不影响原方法；要改参数用 `setArg(index, value)` 或 `setArgs(...)`。`getResult()` 返回当前结果，`setResult(v)` 才能改。跨阶段数据用 `getFrameData()` / `setFrameData(...)`（按单次调用隔离）。
+
+## 链式调用 ChainTool
 
 ```java
 ChainTool.buildChain(Target.class)
@@ -141,24 +158,27 @@ ChainTool.buildChain(Target.class)
     .hook(myHook);
 ```
 
-## 调用器与去优化
+`findMethod` / `findAllMethod` / `findConstructor` / `findAllConstructor` / `withExecutable` 选择目标，`hook` / `returnResult` / `doNothing` / `setArg` / `onThrow(Function<Throwable, Boolean>)` / `ignoreThrow` 配置动作。一条链只使用一次（`hook()` 后链数据被清空）。`onThrow` 返回 `true` 视为已处理；`ignoreThrow()` 静默忽略查找失败。
+
+## 调用器与去优化 HookInterop
 
 ```java
-Method method = Reflect.findMethodExact(Target.class, "greet", String.class);
-XposedInterface.Invoker<?, Method> invoker = HookInterop.getMethodInvoker(method);
-invoker.setType(XposedInterface.Invoker.Type.ORIGIN);
-Object result = invoker.invoke(target, "raw");
+XposedInterface.Invoker<?, Method> invoker = HookInterop.getMethodInvoker(Target.class, "greet", String.class);
+Object value = invoker.invoke(target, "world");
 
 HookInterop.deoptimize(method);
-
-// 按类与参数类型直接取调用器
-XposedInterface.CtorInvoker<?> ctorInvoker =
-    HookInterop.getConstructorInvoker(Target.class, String.class);
+HookInterop.deoptimizeMethod(Target.class, "greet", String.class);
 ```
 
-## 反射
+`HookInterop` 还提供 `getConstructorInvoker`、`deoptimizeAllMethod`、`deoptimizeConstructor`、`deoptimizeAllConstructor` 等。
 
-`Reflect` 提供类、字段、方法、构造函数的查找与调用，查找结果按类缓存。
+## 默认类加载器
+
+`ModuleEntrance` 会在 `onPackageLoaded` / `onPackageReady` / `onSystemServerStarting` 及热重载完成后调用 `ReflectEnv.setDefaultClassLoader(...)`，所以模块内可直接用 `Reflect.findClass("...")`、`Hook.hookMethod("类名", ...)` 等省略 ClassLoader 的写法。
+
+在框架外使用 `hooktool-reflect` 时请先 `ReflectEnv.setDefaultClassLoader(loader)`；未设置时依次回落到线程上下文 ClassLoader、系统 ClassLoader。
+
+## 反射 Reflect
 
 ```java
 Class<?> clazz = Reflect.findClass("com.example.Target");
@@ -167,25 +187,27 @@ Object value = Reflect.callMethod(target, "greet", "world");
 Reflect.setObjectField(target, "secret", "changed");
 ```
 
-查找、构造、字段访问与静态调用都同时接受 `Class` 与类名，类名写法会顺带完成解析：
+类名重载接收 `String className, ClassLoader classLoader`（`classLoader` 可为 `null`，表示默认 ClassLoader）：
 
 ```java
 Method method = Reflect.findMethodExact("com.example.Target", loader, "greet", String.class);
 Field field = Reflect.findField("com.example.Target", loader, "secret");
-Target instance = (Target) Reflect.newInstance("com.example.Target", loader, 1, 2);
+Object instance = Reflect.newInstance("com.example.Target", loader, 1, 2);
 Object created = Reflect.callStaticMethod("com.example.Target", loader, "create", "arg");
 ```
 
-已持有 `Method`、`Constructor` 或 `Field` 时直接传入即可，不必再按名称查一次：
+已持有 `Method`、`Constructor` 或 `Field` 时直接传入：
 
 ```java
 Reflect.callMethod(method, target, "world");
 Reflect.callStaticMethod(staticMethod, 1, 2);
-Target instance = (Target) Reflect.newInstance(constructor, 1, 2);
+Object instance = Reflect.newInstance(constructor, 1, 2);
 Object secret = Reflect.getObjectField(field, target);
 Reflect.setObjectField(field, target, "changed");
 ```
 
-查找失败时抛出 `ReflectException`，可通过 `kind()` 区分原因。需要不抛异常的写法时使用 `Reflect.lookupMethod` 等 `lookup` 系列。
+类名重载并非全覆盖：`findMethodBestMatch`、`findMethodByArgs`、`findConstructorByArgs` 等要先 `Reflect.findClass(...)` 得到 `Class` 再调用。查找失败抛出 `ReflectException`（`kind()` 区分原因）；不抛异常的写法用 `Reflect.lookupMethod(...)` / `lookupClass(...)` 等 `lookup*`，返回 `Lookup<T>`（`get()`、`getOrNull()`、`error()`）。
 
-同一套约定贯穿 `Hook`：既可按类名或 `Class` 描述目标，也可直接传入已解析的 `Executable`。
+## 热重载
+
+`ModuleEntrance` 会在热重载前收集各 `AbsHook` 通过 `onHotReloading(Bundle, Map)` 写入的状态，并在新代码中通过 `onHotReloaded(Object, Map)` 回发。不同 Hook 实例写入同名 key 会导致 `HookRegistry.saveState` 抛出 `IllegalStateException`（`ModuleEntrance` 将拒绝本次热重载）：请为 key 加前缀；Kotlin DSL 用 `groupId` 自动隔离。

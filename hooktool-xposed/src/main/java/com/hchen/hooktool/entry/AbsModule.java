@@ -29,7 +29,6 @@ import com.hchen.hooktool.reflect.Throwables;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.Consumer;
 
 import io.github.libxposed.api.XposedModuleInterface;
@@ -148,7 +147,6 @@ public abstract class AbsModule {
                               @NonNull Consumer<T> action) {
         try {
             if (!isEnabled()) return;
-            Objects.requireNonNull(param);
             action.accept(param);
         } catch (Throwable throwable) {
             try {

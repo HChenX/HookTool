@@ -19,6 +19,8 @@
 package com.hchen.appjava;
 
 import com.hchen.hooktool.reflect.Reflect;
+import com.hchen.hooktool.hook.Hook;
+import com.hchen.hooktool.res.ResInject;
 import com.hchen.hooktool.shell.ShellTool;
 import com.hchen.hooktool.util.device.DeviceTool;
 
@@ -27,7 +29,8 @@ import java.lang.reflect.Method;
 /**
  * 纯 Java 消费方示例。
  * <p>
- * 仅依赖 reflect、shell、utils 三个叶子库，不引入 libxposed 与 Kotlin 运行时。
+ * 覆盖 reflect、shell、utils 叶子库与 xposed、res 组件库的纯 Java API，
+ * 不引入 Kotlin 运行时。
  *
  * @author 焕晨HChen
  */
@@ -66,5 +69,30 @@ public final class JavaConsumer {
     public static String lookupSample() {
         Method method = Reflect.findMethodExact(Thread.class, "getName");
         return method.getDeclaringClass().getName() + "#" + method.getName();
+    }
+
+    /**
+     * 演示 hooktool-xposed 的纯 Java 用法：按类名（默认 ClassLoader）安装 Hook，
+     * 并用 {@link Hook#returnResult(Object)} 一行式返回固定结果。
+     *
+     * @return 已安装 Hook 的目标描述
+     */
+    public static String hookSample() {
+        try {
+            Hook.hookMethod("android.os.Build$VERSION", "getRelease", Hook.returnResult("HookTool"));
+            return "hooked android.os.Build$VERSION#getRelease";
+        } catch (Throwable t) {
+            return "hook unavailable: " + t;
+        }
+    }
+
+    /**
+     * 演示 hooktool-res 的纯 Java API：由资源名称生成伪资源 ID。
+     *
+     * @param resName 资源名称
+     * @return 伪资源 ID
+     */
+    public static int fakeResIdSample(String resName) {
+        return ResInject.createFakeResId(resName);
     }
 }

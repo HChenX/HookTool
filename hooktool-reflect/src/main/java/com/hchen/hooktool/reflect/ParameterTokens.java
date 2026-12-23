@@ -38,7 +38,7 @@ final class ParameterTokens {
      * @throws ReflectException 标记为 null 或类型不受支持时抛出
      */
     static Class<?>[] resolve(ClassLoader classLoader, Object[] tokens) {
-        if (tokens == null) return new Class<?>[0];
+        if (tokens == null) return Types.EMPTY_PARAMETER_TYPES;
         Class<?>[] resolved = new Class<?>[tokens.length];
         for (int i = 0; i < tokens.length; i++) {
             Object token = tokens[i];

@@ -106,10 +106,8 @@ public final class PackageTool {
      * @return 是系统应用返回 {@code true}
      */
     public static boolean isSystem(@NonNull ApplicationInfo app) {
-        if (app.uid >= 0 && app.uid < 10000) {
-            return true;
-        }
-        return (app.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
+        return (app.uid >= 0 && app.uid < 10000)
+            || (app.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
     }
 
     /**

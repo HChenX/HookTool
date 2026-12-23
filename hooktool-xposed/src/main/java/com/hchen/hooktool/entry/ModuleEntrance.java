@@ -191,15 +191,11 @@ public abstract class ModuleEntrance extends XposedModule {
      */
     @Override
     public final void onPackageLoaded(@NonNull PackageLoadedParam param) {
-        Set<String> skips = skipPackages();
-        if (Objects.nonNull(skips)) {
-            mShouldSkipPackage = skips.contains(param.getPackageName());
-            if (mShouldSkipPackage) {
-                return;
-            }
+        mShouldSkipPackage = skipPackages().contains(param.getPackageName());
+        if (mShouldSkipPackage) {
+            return;
         }
 
-        mShouldSkipPackage = false;
         mPackageName = param.getPackageName();
         ClassLoader defaultClassLoader = param.getDefaultClassLoader();
         ModuleData.setClassLoader(defaultClassLoader);
@@ -289,6 +285,7 @@ public abstract class ModuleEntrance extends XposedModule {
     @Override
     public final void onHotReloaded(@NonNull HotReloadedParam param) {
         List<HookHandle> oldHandles = param.getOldHookHandles(); // 预取，供先解除与 finally 兜底复用
+        boolean unhooked = false;
         try {
             mProcessName = param.getProcessName();
             ModuleData.setWrapper(this);
@@ -320,12 +317,15 @@ public abstract class ModuleEntrance extends XposedModule {
 
             // 先解除旧 Hook，杜绝与新注册 Hook 的并存双执行窗口。
             unhookAll(oldHandles);
+            unhooked = true;
 
             handleHotReloaded(param, classLoader);
             HookRegistry.restoreState(param);
         } finally {
-            // 任何路径都确保旧 Hook 被解除。
-            unhookAll(oldHandles);
+            // 只有尚未执行解除（前面的环节抛异常）时才兜底，避免正常路径重复解除。
+            if (!unhooked) {
+                unhookAll(oldHandles);
+            }
         }
     }
 
@@ -336,7 +336,11 @@ public abstract class ModuleEntrance extends XposedModule {
      */
     private static void unhookAll(@NonNull List<HookHandle> handles) {
         for (HookHandle handle : handles) {
-            handle.unhook();
+            try {
+                handle.unhook();
+            } catch (Throwable e) {
+                AndroidLog.logW(TAG, "Failed to unhook an old hook handle.", e);
+            }
         }
     }
 

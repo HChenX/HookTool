@@ -57,7 +57,7 @@ final class MemberCache<T> {
         Slot<T> cached = map.get(key);
         if (cached != null) {
             if (cached.isEmpty()) {
-                Throwables.throwIt(error.get());
+                return throwFailure(map, key, cached, error);
             }
             T value = cached.getOrNull();
             if (value != null) return value;
@@ -65,12 +65,32 @@ final class MemberCache<T> {
             map.put(key, fresh);
             T recomputed = fresh.getOrNull();
             if (recomputed != null) return recomputed;
-            Throwables.throwIt(error.get());
+            return throwFailure(map, key, fresh, error);
         }
         Slot<T> computed = map.computeIfAbsent(key, recompute);
         T value = computed.getOrNull();
         if (value != null) return value;
-        return computed.orElseThrow(error);
+        return throwFailure(map, key, computed, error);
+    }
+
+    /**
+     * 抛出查找失败异常；同一缓存项只构造一次异常，后续直接复用，避免热点路径重复构造。
+     *
+     * @param map   所属类的缓存表
+     * @param key   缓存键
+     * @param slot  已缓存为失败的缓存项
+     * @param error 首次失败时生成异常的逻辑
+     * @param <T>   成员类型
+     * @return 不会返回
+     */
+    private static <T> T throwFailure(ConcurrentHashMap<String, Slot<T>> map, String key,
+                                      Slot<T> slot, Supplier<Throwable> error) {
+        Throwable failure = slot.failure();
+        if (failure == null) {
+            failure = error.get();
+            map.replace(key, slot, Slot.failed(failure));
+        }
+        return Throwables.throwIt(failure);
     }
 
     /**
@@ -93,12 +113,14 @@ final class MemberCache<T> {
      * @author 焕晨HChen
      */
     static final class Slot<T> {
-        private static final Slot<?> EMPTY = new Slot<>(null);
+        private static final Slot<?> EMPTY = new Slot<>(null, null);
 
         private final WeakReference<T> mRef;
+        private final Throwable mFailure;
 
-        private Slot(T value) {
+        private Slot(T value, Throwable failure) {
             mRef = value == null ? null : new WeakReference<>(value);
+            mFailure = failure;
         }
 
         /**
@@ -109,7 +131,27 @@ final class MemberCache<T> {
          * @return 缓存项
          */
         static <T> Slot<T> of(T value) {
-            return new Slot<>(value);
+            return new Slot<>(value, null);
+        }
+
+        /**
+         * 创建带失败原因的失败缓存项，避免每次查找都重新构造异常。
+         *
+         * @param failure 失败原因
+         * @param <T>     成员类型
+         * @return 失败缓存项
+         */
+        static <T> Slot<T> failed(Throwable failure) {
+            return new Slot<>(null, failure);
+        }
+
+        /**
+         * 获取缓存的失败原因。
+         *
+         * @return 失败原因，未缓存时为 null
+         */
+        Throwable failure() {
+            return mFailure;
         }
 
         /**

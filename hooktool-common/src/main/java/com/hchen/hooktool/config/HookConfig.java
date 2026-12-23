@@ -23,8 +23,7 @@ import androidx.annotation.NonNull;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
-import java.util.Collections;
-import java.util.HashSet;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -33,6 +32,11 @@ import java.util.Set;
  * @author 焕晨HChen
  */
 public final class HookConfig {
+    /**
+     * 未配置时共享的不可变空集合。
+     */
+    private static final Set<String> EMPTY_SET = Set.of();
+
     @NonNull
     private static volatile String sLogTag;
     @LogLevel
@@ -71,8 +75,8 @@ public final class HookConfig {
         sLogTag = "Unknown";
         sLogLevel = LOG_I;
         sPrefsName = "";
-        sLogExpandPaths = Collections.emptySet();
-        sLogExpandIgnoreClassNames = Collections.emptySet();
+        sLogExpandPaths = EMPTY_SET;
+        sLogExpandIgnoreClassNames = EMPTY_SET;
         sHookSuccessLogEnabled = false;
     }
 
@@ -109,6 +113,9 @@ public final class HookConfig {
     /**
      * 设置用于推断日志标签的包路径。
      * <p>
+     * 入参会复制为不可变快照保存，后续修改原集合不影响已保存配置；
+     * 每次调用都会以新快照替换旧快照。
+     * <p>
      * 代码被混淆时需要添加对应的保留规则：
      * <pre>{@code
      * -keepnames class com.example.hook.**
@@ -118,16 +125,20 @@ public final class HookConfig {
      * @param paths 待扫描的包路径
      */
     public static void setLogExpandPaths(@NonNull Set<String> paths) {
-        sLogExpandPaths = new HashSet<>(paths);
+        sLogExpandPaths = Set.copyOf(
+            Objects.requireNonNull(paths, "log expand paths must not be null"));
     }
 
     /**
      * 设置推断日志标签时忽略的类名。
+     * <p>
+     * 入参会复制为不可变快照保存，后续修改原集合不影响已保存配置。
      *
      * @param names 完整类名集合
      */
     public static void setLogExpandIgnoreClassNames(@NonNull Set<String> names) {
-        sLogExpandIgnoreClassNames = new HashSet<>(names);
+        sLogExpandIgnoreClassNames = Set.copyOf(
+            Objects.requireNonNull(names, "log expand ignore class names must not be null"));
     }
 
     /**
@@ -171,22 +182,28 @@ public final class HookConfig {
 
     /**
      * 获取用于推断日志标签的包路径。
+     * <p>
+     * 返回内部保存的不可变快照引用（零拷贝），调用方不得修改；
+     * 如需更改请使用 {@link #setLogExpandPaths(Set)}。
      *
-     * @return 包路径集合
+     * @return 不可变包路径集合快照
      */
     @NonNull
     public static Set<String> getLogExpandPaths() {
-        return new HashSet<>(sLogExpandPaths);
+        return sLogExpandPaths;
     }
 
     /**
      * 获取推断日志标签时忽略的类名。
+     * <p>
+     * 返回内部保存的不可变快照引用（零拷贝），调用方不得修改；
+     * 如需更改请使用 {@link #setLogExpandIgnoreClassNames(Set)}。
      *
-     * @return 类名集合
+     * @return 不可变类名集合快照
      */
     @NonNull
     public static Set<String> getLogExpandIgnoreClassNames() {
-        return new HashSet<>(sLogExpandIgnoreClassNames);
+        return sLogExpandIgnoreClassNames;
     }
 
     /**

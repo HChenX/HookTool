@@ -105,6 +105,21 @@ public final class Hook {
     }
 
     /**
+     * 对指定类名中的方法安装 Hook（使用默认类加载器）。
+     *
+     * @param className             目标类名
+     * @param methodName            方法名
+     * @param parameterTypesAndHook 参数类型，最后一个元素为 {@link AbsHook}
+     * @return 已安装的 Hook 句柄
+     */
+    @NonNull
+    public static XposedInterface.HookHandle hookMethod(@NonNull String className,
+                                                        @NonNull String methodName,
+                                                        @NonNull Object... parameterTypesAndHook) {
+        return hookMethod(Reflect.findClass(className), methodName, parameterTypesAndHook);
+    }
+
+    /**
      * 对指定类名中的方法安装 Hook。
      *
      * @param className             目标类名
@@ -136,6 +151,25 @@ public final class Hook {
                                                                 @NonNull Object... parameterTypesAndHook) {
         try {
             return hookMethod(clazz, methodName, parameterTypesAndHook);
+        } catch (ReflectException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 对指定类名中的方法安装 Hook，目标不存在时返回 null（使用默认类加载器）。
+     *
+     * @param className             目标类名
+     * @param methodName            方法名
+     * @param parameterTypesAndHook 参数类型，最后一个元素为 {@link AbsHook}
+     * @return Hook 句柄或 null
+     */
+    @Nullable
+    public static XposedInterface.HookHandle hookMethodIfExists(@NonNull String className,
+                                                                 @NonNull String methodName,
+                                                                 @NonNull Object... parameterTypesAndHook) {
+        try {
+            return hookMethod(className, methodName, parameterTypesAndHook);
         } catch (ReflectException e) {
             return null;
         }
@@ -180,6 +214,19 @@ public final class Hook {
     }
 
     /**
+     * 对指定类名中的构造函数安装 Hook（使用默认类加载器）。
+     *
+     * @param className             目标类名
+     * @param parameterTypesAndHook 参数类型，最后一个元素为 {@link AbsHook}
+     * @return 已安装的 Hook 句柄
+     */
+    @NonNull
+    public static XposedInterface.HookHandle hookConstructor(@NonNull String className,
+                                                             @NonNull Object... parameterTypesAndHook) {
+        return hookConstructor(Reflect.findClass(className), parameterTypesAndHook);
+    }
+
+    /**
      * 对指定类名中的构造函数安装 Hook。
      *
      * @param className             目标类名
@@ -206,6 +253,23 @@ public final class Hook {
                                                                      @NonNull Object... parameterTypesAndHook) {
         try {
             return hookConstructor(clazz, parameterTypesAndHook);
+        } catch (ReflectException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 对指定类名中的构造函数安装 Hook，目标不存在时返回 null（使用默认类加载器）。
+     *
+     * @param className             目标类名
+     * @param parameterTypesAndHook 参数类型，最后一个元素为 {@link AbsHook}
+     * @return Hook 句柄或 null
+     */
+    @Nullable
+    public static XposedInterface.HookHandle hookConstructorIfExists(@NonNull String className,
+                                                                     @NonNull Object... parameterTypesAndHook) {
+        try {
+            return hookConstructor(className, parameterTypesAndHook);
         } catch (ReflectException e) {
             return null;
         }
@@ -254,6 +318,59 @@ public final class Hook {
     }
 
     /**
+     * 对指定类名中的同名方法全部安装 Hook（使用默认类加载器）。
+     *
+     * @param className  目标类名
+     * @param methodName 方法名
+     * @param absHook    所有重载共用的 Hook 实现
+     * @return 已安装的 Hook 句柄数组
+     */
+    @NonNull
+    public static XposedInterface.HookHandle[] hookAllMethod(@NonNull String className,
+                                                             @NonNull String methodName,
+                                                             @NonNull AbsHook absHook) {
+        return hookAllMethod(Reflect.findClass(className), methodName, absHook);
+    }
+
+    /**
+     * 对同名方法全部安装 Hook，目标不存在时返回空数组。
+     *
+     * @param clazz      目标类
+     * @param methodName 方法名
+     * @param absHook    所有重载共用的 Hook 实现
+     * @return 已安装的 Hook 句柄数组；目标不存在时为空数组
+     */
+    @NonNull
+    public static XposedInterface.HookHandle[] hookAllMethodIfExists(@NonNull Class<?> clazz,
+                                                                     @NonNull String methodName,
+                                                                     @NonNull AbsHook absHook) {
+        try {
+            return hookAllMethod(clazz, methodName, absHook);
+        } catch (ReflectException e) {
+            return new XposedInterface.HookHandle[0];
+        }
+    }
+
+    /**
+     * 对指定类名中的同名方法全部安装 Hook，目标不存在时返回空数组（使用默认类加载器）。
+     *
+     * @param className  目标类名
+     * @param methodName 方法名
+     * @param absHook    所有重载共用的 Hook 实现
+     * @return 已安装的 Hook 句柄数组；目标不存在时为空数组
+     */
+    @NonNull
+    public static XposedInterface.HookHandle[] hookAllMethodIfExists(@NonNull String className,
+                                                                     @NonNull String methodName,
+                                                                     @NonNull AbsHook absHook) {
+        try {
+            return hookAllMethod(className, methodName, absHook);
+        } catch (ReflectException e) {
+            return new XposedInterface.HookHandle[0];
+        }
+    }
+
+    /**
      * 对指定类名中的同名方法全部安装 Hook。
      *
      * @param className   目标类名
@@ -285,6 +402,53 @@ public final class Hook {
             handles.add(hook(constructor, absHook));
         }
         return handles.toArray(new XposedInterface.HookHandle[0]);
+    }
+
+    /**
+     * 对指定类名中的构造函数全部安装 Hook（使用默认类加载器）。
+     *
+     * @param className 目标类名
+     * @param absHook   所有构造函数共用的 Hook 实现
+     * @return 已安装的 Hook 句柄数组
+     */
+    @NonNull
+    public static XposedInterface.HookHandle[] hookAllConstructor(@NonNull String className,
+                                                                  @NonNull AbsHook absHook) {
+        return hookAllConstructor(Reflect.findClass(className), absHook);
+    }
+
+    /**
+     * 对类中声明的构造函数全部安装 Hook，目标不存在时返回空数组。
+     *
+     * @param clazz   目标类
+     * @param absHook 所有构造函数共用的 Hook 实现
+     * @return 已安装的 Hook 句柄数组；目标不存在时为空数组
+     */
+    @NonNull
+    public static XposedInterface.HookHandle[] hookAllConstructorIfExists(@NonNull Class<?> clazz,
+                                                                          @NonNull AbsHook absHook) {
+        try {
+            return hookAllConstructor(clazz, absHook);
+        } catch (ReflectException e) {
+            return new XposedInterface.HookHandle[0];
+        }
+    }
+
+    /**
+     * 对指定类名中的构造函数全部安装 Hook，目标不存在时返回空数组（使用默认类加载器）。
+     *
+     * @param className 目标类名
+     * @param absHook   所有构造函数共用的 Hook 实现
+     * @return 已安装的 Hook 句柄数组；目标不存在时为空数组
+     */
+    @NonNull
+    public static XposedInterface.HookHandle[] hookAllConstructorIfExists(@NonNull String className,
+                                                                          @NonNull AbsHook absHook) {
+        try {
+            return hookAllConstructor(className, absHook);
+        } catch (ReflectException e) {
+            return new XposedInterface.HookHandle[0];
+        }
     }
 
     /**
@@ -323,6 +487,53 @@ public final class Hook {
         }
         logSuccess(clazz);
         return handle;
+    }
+
+    /**
+     * 对指定类名中的静态初始化器安装 Hook（使用默认类加载器）。
+     *
+     * @param className 目标类名
+     * @param absHook   Hook 实现
+     * @return 已安装的 Hook 句柄
+     */
+    @NonNull
+    public static XposedInterface.HookHandle hookClassInitializer(@NonNull String className,
+                                                                  @NonNull AbsHook absHook) {
+        return hookClassInitializer(Reflect.findClass(className), absHook);
+    }
+
+    /**
+     * 对类的静态初始化器安装 Hook，目标不存在时返回 null。
+     *
+     * @param clazz   目标类
+     * @param absHook Hook 实现
+     * @return Hook 句柄或 null
+     */
+    @Nullable
+    public static XposedInterface.HookHandle hookClassInitializerIfExists(@NonNull Class<?> clazz,
+                                                                          @NonNull AbsHook absHook) {
+        try {
+            return hookClassInitializer(clazz, absHook);
+        } catch (ReflectException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 对指定类名中的静态初始化器安装 Hook，目标不存在时返回 null（使用默认类加载器）。
+     *
+     * @param className 目标类名
+     * @param absHook   Hook 实现
+     * @return Hook 句柄或 null
+     */
+    @Nullable
+    public static XposedInterface.HookHandle hookClassInitializerIfExists(@NonNull String className,
+                                                                          @NonNull AbsHook absHook) {
+        try {
+            return hookClassInitializer(className, absHook);
+        } catch (ReflectException e) {
+            return null;
+        }
     }
 
     /**

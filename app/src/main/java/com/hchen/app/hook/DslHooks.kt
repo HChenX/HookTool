@@ -21,15 +21,16 @@ package com.hchen.app.hook
 import com.hchen.app.demo.Target
 import com.hchen.hooktool.kt.HookGroup
 import com.hchen.hooktool.kt.MissingPolicy
-import com.hchen.hooktool.kt.argAs
+import com.hchen.hooktool.kt.argOrNull
 import com.hchen.hooktool.kt.hook
 import com.hchen.hooktool.kt.resultAs
 import com.hchen.hooktool.log.AndroidLog
+import com.hchen.hooktool.reflect.Reflect
 
 /**
  * Kotlin DSL 用法示例。
  * <p>
- * 覆盖成员声明、阶段回调、参数改写、批量安装、缺失策略与热更新状态。
+ * 覆盖 reified / KClass / Executable 三种入口，以及 groupId、一行式快捷 API 与阶段回调。
  *
  * @author 焕晨HChen
  */
@@ -38,14 +39,14 @@ class DslHooks : DemoHook {
     private var callCount = 0
 
     override fun install() {
-        groups += hook(Target::class.java) {
+        // reified 入口：hook<Target> 直接以类型参数给出目标类；未设 groupId 时使用稳定默认 id。
+        groups += hook<Target> {
             method("greet", String::class) {
-                id("dsl-greet")
                 priority(60)
                 logInstall()
                 before {
                     callCount++
-                    AndroidLog.logD(TAG, "greet 参数: ${argAs<String>(0)}")
+                    AndroidLog.logD(TAG, "greet 参数: ${argOrNull<String>(0)}")
                     setArg(0, "dsl")
                 }
                 after {
@@ -61,43 +62,42 @@ class DslHooks : DemoHook {
                 after { AndroidLog.logD(TAG, "静态初始化块执行完成") }
             }
 
-            method("noise") {
-                optional()
-                before { skip() }
-            }
+            method("noise") { doNothing() }
+            method("describe", String::class) { replaceArg(0, "dsl:") }
 
             onReloading { state -> state["count"] = callCount }
             onReloaded { state -> callCount = (state["count"] as? Int) ?: 0 }
         }
 
-        groups += hook("com.hchen.app.demo.Target") {
+        // KClass 入口：groupId 可选，不写时由安装阶段生成稳定默认 id。
+        groups += hook(Target::class) {
+            groupId("dsl-secret")
             onMissing(MissingPolicy.REPORT)
 
-            method("getSecret") {
-                after { result = "dsl-secret" }
-            }
+            method("getSecret") { returnResult("dsl-secret") }
+            method("absent") { optional() }
 
-            method("absent") {
-                before { skip() }
+            allMethods {
+                before { AndroidLog.logD(TAG, "allMethods: ${method.name}") }
             }
         }
 
-        groups += hook(Target::class.java) {
-            methods({ method -> method.name.startsWith("describe") }) {
+        // Executable 入口：已持有方法对象时可直接声明。
+        val add = Reflect.findMethodExact(Target::class.java, "add", Int::class.java, Int::class.java)
+        groups += hook(add) {
+            proceed {
+                (proceed() as? Int ?: 0) * 2
+            }
+            onThrow {
+                recoverWith(-1)
+                true
+            }
+        }
+
+        // methods 谓词：为匹配的方法统一配置。
+        groups += hook(Target::class) {
+            methods({ it.name.startsWith("describe") }) {
                 before { AndroidLog.logD(TAG, "批量拦截: ${method.name}") }
-            }
-        }
-
-        groups += hook(Target::class.java) {
-            method("add", Int::class, Int::class) {
-                proceed {
-                    val sum = proceed() as? Int ?: 0
-                    sum * 2
-                }
-                onThrow {
-                    recoverWith(-1)
-                    true
-                }
             }
         }
 

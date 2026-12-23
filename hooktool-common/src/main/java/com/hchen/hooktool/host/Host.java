@@ -24,6 +24,11 @@ import java.util.Objects;
 
 /**
  * 宿主环境持有者。
+ * <p>
+ * 这是 common 层的通用宿主抽象入口：业务代码统一通过 {@link #get()} 获取当前 {@link HostEnv}
+ * （日志、类加载器、模块路径等能力）。不要与 hooktool-xposed 的
+ * {@code com.hchen.hooktool.entry.ModuleData} 混淆——后者是 Xposed 框架内部运行数据的存储类，
+ * 仅供框架实现内部使用，不是 common 层的公共入口。
  *
  * @author 焕晨HChen
  */

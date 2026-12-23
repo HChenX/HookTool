@@ -26,6 +26,7 @@ import androidx.annotation.NonNull;
 import com.hchen.hooktool.log.AndroidLog;
 import com.hchen.hooktool.res.ResInject;
 import com.hchen.hooktool.shell.ShellResult;
+import com.hchen.hooktool.shell.ShellSession;
 import com.hchen.hooktool.shell.ShellTool;
 import com.hchen.hooktool.util.device.DeviceTool;
 import com.hchen.hooktool.util.device.SystemPropTool;
@@ -76,6 +77,13 @@ public final class UtilitySamples {
             .thenAccept(async -> AndroidLog.logI(TAG, "异步结果: " + async));
         AndroidLog.logI(TAG, "Root 可用: " + ShellTool.isRootAvailable());
         ShellTool.close();
+
+        // 独立会话：不经过 ShellTool 静态门面，进程工厂可注入。
+        ShellSession session = new ShellSession(command -> Runtime.getRuntime().exec(command));
+        session.init("sh");
+        ShellResult sessionResult = session.cmd("echo session").exec();
+        AndroidLog.logI(TAG, "独立会话结果: " + sessionResult);
+        session.close();
     }
 
     private static void device() {

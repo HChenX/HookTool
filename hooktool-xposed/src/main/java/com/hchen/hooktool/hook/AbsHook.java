@@ -31,9 +31,9 @@ import com.hchen.hooktool.log.LogExpand;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Executable;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import io.github.libxposed.api.XposedInterface;
@@ -62,9 +62,11 @@ public abstract class AbsHook {
      */
     String mKey;
     /**
-     * 当前钩子是否绑定到静态上下文。
+     * 当前钩子是否绑定到至少一个实例（非静态）方法。
+     * <p>
+     * 同一个钩子实例可能同时挂到同一类的静态与实例重载上，不能用某一次安装的静态性代表整个钩子的语义。
      */
-    boolean mIsStatic;
+    boolean mHasInstanceMethod;
     /**
      * 最近一次拦截的宿主对象，仅供热重载保存使用；并发或嵌套拦截时只保留最后一次写入。
      * <p>
@@ -196,22 +198,6 @@ public abstract class AbsHook {
         this(PRIORITY_DEFAULT, id, null);
     }
 
-    public AbsHook(@Nullable XposedInterface.ExceptionMode mode) {
-        this(PRIORITY_DEFAULT, null, mode);
-    }
-
-    public AbsHook(int priority, @Nullable String id) {
-        this(priority, id, null);
-    }
-
-    public AbsHook(int priority, @Nullable XposedInterface.ExceptionMode mode) {
-        this(priority, null, mode);
-    }
-
-    public AbsHook(@Nullable String id, @Nullable XposedInterface.ExceptionMode mode) {
-        this(PRIORITY_DEFAULT, id, mode);
-    }
-
     /**
      * 完整参数的钩子实例构造器。
      *
@@ -238,6 +224,9 @@ public abstract class AbsHook {
      * 原方法调用阶段的回调，为子类提供定制 proceed 行为的能力。
      * <p>
      * 返回值会作为原方法的默认执行结果被记录，后续可通过 {@link #setResult(Object)} 覆盖。
+     * <p>
+     * 若本方法抛出异常且 {@link #onThrow(Stage, Throwable)} 未消费该异常，{@link #after()} 仍会执行（类似 {@code finally}），
+     * 随后框架重新抛出该异常。
      *
      * @param chain 当前调用链对象，可用于传递修改后的 {@code this} 引用或参数
      * @return 原方法的执行结果
@@ -250,6 +239,9 @@ public abstract class AbsHook {
 
     /**
      * 在原方法执行完成之后调用的后置拦截回调。
+     * <p>
+     * 当 {@link #proceed(XposedInterface.Chain)} 抛出异常且 {@link #onThrow(Stage, Throwable)} 未消费该异常时，
+     * 本回调仍会执行（类似 {@code finally}），随后框架重新抛出该异常。
      */
     public void after() {
     }
@@ -295,8 +287,7 @@ public abstract class AbsHook {
      */
     @NonNull
     private CallState getState() {
-        StateStack stack = mStackLocal.get();
-        CallState state = stack != null ? stack.current() : null;
+        CallState state = mStackLocal.get().current();
         if (state == null) {
             throw new IllegalStateException("Hook state has been lost or is not being called within the interception lifecycle.");
         }
@@ -386,10 +377,6 @@ public abstract class AbsHook {
      * @throws IllegalArgumentException 当传入数组的长度与原始参数个数不一致时抛出
      */
     public final void setArgs(@NonNull Object... args) {
-        if (args == null) {
-            args = new Object[]{null};
-        }
-
         CallState state = getState();
         if (state.args == null) {
             state.args = state.originalChain.getArgs().toArray(new Object[0]);
@@ -517,23 +504,21 @@ public abstract class AbsHook {
      */
     final void enter(@NonNull XposedInterface.Chain chain) {
         Object thisObject = chain.getThisObject();
-        WeakReference<Object> tracked = mThisObject;
-        if (thisObject == null) {
-            mThisObject = null;
-        } else if (tracked == null || tracked.get() != thisObject) {
-            mThisObject = new WeakReference<>(thisObject);
+        // 静态重载的 thisObject 恒为 null，不能清空此前实例重载记录的宿主引用。
+        if (thisObject != null) {
+            WeakReference<Object> tracked = mThisObject;
+            if (tracked == null || tracked.get() != thisObject) {
+                mThisObject = new WeakReference<>(thisObject);
+            }
         }
-        Objects.requireNonNull(mStackLocal.get()).push(chain);
+        mStackLocal.get().push(chain);
     }
 
     /**
      * 退出钩子拦截上下文，从当前线程的状态栈中弹出调用状态。
      */
     final void exit() {
-        StateStack stack = mStackLocal.get();
-        if (stack != null) {
-            stack.pop();
-        }
+        mStackLocal.get().pop();
     }
 
     /**
@@ -557,7 +542,7 @@ public abstract class AbsHook {
      */
     final Object callProceed() throws Throwable {
         CallState state = getState();
-        if (state.isArgsChanged && state.args != null) {
+        if (state.isArgsChanged) {
             return state.originalChain.proceed(state.args);
         } else {
             return state.originalChain.proceed();
@@ -631,8 +616,7 @@ public abstract class AbsHook {
     @NonNull
     @Override
     public String toString() {
-        StateStack stack = mStackLocal.get();
-        CallState state = stack != null ? stack.current() : null;
+        CallState state = mStackLocal.get().current();
         return "AbsHook{" +
             "handles=" + mHandles +
             ", callState=" + (state != null ? state.toString() : "null") +
@@ -667,7 +651,10 @@ public abstract class AbsHook {
         @NonNull
         @Override
         public List<Object> getArgs() {
-            return state.isArgsChanged ? Arrays.asList(state.args) : state.originalChain.getArgs();
+            // 返回副本，避免调用方修改列表时绕过 setArg/setArgs 直接改写内部状态。
+            return state.isArgsChanged
+                ? Collections.unmodifiableList(Arrays.asList(state.args.clone()))
+                : state.originalChain.getArgs();
         }
 
         @Override
@@ -685,6 +672,7 @@ public abstract class AbsHook {
         @Override
         @Nullable
         public Object proceed(@NonNull Object[] args) throws Throwable {
+            // 一次性参数：不写入调用状态，也不改变 getArgs() 的副本语义。
             return state.originalChain.proceed(args);
         }
 

@@ -21,7 +21,9 @@ package com.hchen.hooktool.kt
 import com.hchen.hooktool.kt.internal.ClassSpec
 import com.hchen.hooktool.kt.internal.MemberKind
 import com.hchen.hooktool.kt.internal.MemberSpec
+import com.hchen.hooktool.kt.internal.executableSignature
 
+import java.lang.reflect.Executable
 import java.lang.reflect.Method
 import kotlin.reflect.KClass
 
@@ -93,6 +95,18 @@ class ClassScope internal constructor(internal val spec: ClassSpec) {
     }
 
     /**
+     * 显式指定本次安装的分组标识。
+     * <p>
+     * 未指定时由安装阶段根据目标类名与声明成员签名生成稳定默认值。
+     *
+     * @param id 分组标识
+     */
+    fun groupId(id: String) {
+        require(id.isNotBlank()) { "groupId must not be blank." }
+        spec.groupId = id
+    }
+
+    /**
      * 设置热更新前的状态保存逻辑。
      *
      * @param block 将状态写入传入的集合
@@ -133,6 +147,7 @@ class ClassScope internal constructor(internal val spec: ClassSpec) {
             MemberKind.PREDICATE_METHODS -> "methods{predicate}"
             MemberKind.CONSTRUCTOR -> "$owner.<init>($paramsText)"
             MemberKind.METHOD -> "$owner#$name($paramsText)"
+            MemberKind.EXECUTABLE -> "$owner#$name($paramsText)"
         }
     }
 
@@ -141,6 +156,31 @@ class ClassScope internal constructor(internal val spec: ClassSpec) {
         is KClass<*> -> token.java.name
         is String -> token
         else -> token.toString()
+    }
+
+    /**
+     * 直接为已持有的可执行对象声明 Hook 配置。
+     *
+     * @param executable 目标方法或构造函数
+     * @param block Hook 配置
+     * @return 该声明的句柄
+     */
+    internal fun declareExecutable(
+        executable: Executable,
+        block: MemberScope.() -> Unit,
+    ): MemberRef {
+        val label = executableSignature(executable)
+        val member = MemberSpec(
+            kind = MemberKind.EXECUTABLE,
+            name = executable.name,
+            paramTokens = executable.parameterTypes,
+            predicate = null,
+            label = label,
+            executable = executable,
+        )
+        MemberScope(member).block()
+        spec.members.add(member)
+        return MemberRef(label)
     }
 }
 

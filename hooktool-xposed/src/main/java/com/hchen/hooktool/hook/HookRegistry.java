@@ -126,7 +126,7 @@ public final class HookRegistry {
         for (Object o : snapshot) {
             AbsHook hook = (AbsHook) o;
             Object thisObject = hook.mThisObject == null ? null : hook.mThisObject.get();
-            if (hook.mKey != null && thisObject != null) {
+            if (hook.mHasInstanceMethod && hook.mKey != null && thisObject != null) {
                 merged.putIfAbsent(THIS_OBJECT_PREFIX + hook.mKey, thisObject);
             }
         }
@@ -153,10 +153,10 @@ public final class HookRegistry {
             AbsHook hook = (AbsHook) o;
             try {
                 Object tracked = hook.mThisObject == null ? null : hook.mThisObject.get();
-                Object savedThisObject = (hook.mKey != null && !hook.mIsStatic)
+                Object savedThisObject = (hook.mHasInstanceMethod && hook.mKey != null)
                     ? inState.get(THIS_OBJECT_PREFIX + hook.mKey) : null;
 
-                if (!hook.mIsStatic) {
+                if (hook.mHasInstanceMethod) {
                     if (tracked != null) {
                         savedThisObject = tracked;
                     } else {

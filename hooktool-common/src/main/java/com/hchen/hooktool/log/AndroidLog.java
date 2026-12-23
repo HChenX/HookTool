@@ -211,6 +211,7 @@ public final class AndroidLog {
 
     private static void logAt(int level, @NonNull String tag, @Nullable String message,
                               @Nullable Throwable throwable) {
+        // 先判等级：等级关闭时不做字符串拼接/buildMessage，也不调用 Host.get().log。
         if (!isLoggable(level)) return;
         Host.get().log(toPriority(level), tag, buildMessage(level, message), throwable);
     }

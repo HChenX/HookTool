@@ -27,6 +27,9 @@ import java.util.Map;
  * @author 焕晨HChen
  */
 final class Types {
+    /** 共享的空参数类型数组，避免每次分配。 */
+    static final Class<?>[] EMPTY_PARAMETER_TYPES = new Class<?>[0];
+
     private static final Map<Class<?>, Class<?>> WRAPPERS = new HashMap<>();
     private static final Map<Class<?>, Class<?>> PRIMITIVES = new HashMap<>();
 

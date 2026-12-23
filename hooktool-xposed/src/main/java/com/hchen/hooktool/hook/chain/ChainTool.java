@@ -25,14 +25,17 @@ import androidx.annotation.Nullable;
 
 import com.hchen.hooktool.hook.AbsHook;
 import com.hchen.hooktool.hook.Hook;
+import com.hchen.hooktool.log.AndroidLog;
 import com.hchen.hooktool.reflect.Reflect;
 import com.hchen.hooktool.reflect.Throwables;
 
 import java.lang.reflect.Executable;
-import java.util.Arrays;
-import java.util.HashSet;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.function.Function;
+
+import io.github.libxposed.api.XposedInterface;
 
 /**
  * 提供链式调用风格的 Hook 操作工具类。
@@ -40,6 +43,8 @@ import java.util.function.Function;
  * @author 焕晨HChen
  */
 public final class ChainTool {
+    private static final String TAG = "ChainTool";
+
     /**
      * 本次 Hook 操作所指向的目标类。
      */
@@ -56,11 +61,6 @@ public final class ChainTool {
      * 当前正在组装的链式数据实例。
      */
     private ChainData mChainData;
-
-    /**
-     * 已成功执行的链式数据标识集合，用于运行时去重，防止对相同目标重复 Hook。
-     */
-    private final HashSet<String> mExecutedKeys = new HashSet<>();
 
     private ChainTool(@NonNull Class<?> clazz) {
         Objects.requireNonNull(clazz, "Class must not be null.");
@@ -188,15 +188,11 @@ public final class ChainTool {
 
     /**
      * 执行完整的链式 Hook 流程：先查找目标方法或构造函数，随后对其应用 Hook。
-     *
-     * @throws IllegalStateException 当检测到重复的链式数据时抛出
+     * <p>
+     * 批量安装中途失败时，会先回滚本轮已安装的 Hook 句柄再重新抛出异常。
      */
     private void runChain() {
         try {
-            String chainKey = chainKey(mChainData);
-            if (mExecutedKeys.contains(chainKey)) {
-                throw new IllegalStateException("Duplicate chain data: " + mChainData);
-            }
             runFind();
             if (mChainData.throwable != null) {
                 if (mChainData.isIgnoreThrow) {
@@ -216,28 +212,25 @@ public final class ChainTool {
             if (mChainData.executables == null || mChainData.executables.length == 0) {
                 return;
             }
-            for (Executable executable : mChainData.executables) {
-                Hook.hook(executable, mChainData.absHook);
+            List<XposedInterface.HookHandle> installed = new ArrayList<>(mChainData.executables.length);
+            try {
+                for (Executable executable : mChainData.executables) {
+                    installed.add(Hook.hook(executable, mChainData.absHook));
+                }
+            } catch (Throwable throwable) {
+                // 与 hooktool-kt 一致：安装中途失败时回滚本轮已生效的句柄，避免留下调用方拿不到的拦截。
+                for (XposedInterface.HookHandle handle : installed) {
+                    try {
+                        handle.unhook();
+                    } catch (Throwable unhookError) {
+                        AndroidLog.logW(TAG, "Failed to roll back an installed hook handle.", unhookError);
+                    }
+                }
+                Throwables.throwIt(throwable);
             }
-            mExecutedKeys.add(chainKey);
         } finally {
             mChainData = null;
         }
-    }
-
-    /**
-     * 生成链式数据的稳定去重键。
-     *
-     * @param data 待处理的链式数据
-     * @return 稳定的去重键字符串
-     */
-    @NonNull
-    private static String chainKey(@NonNull ChainData data) {
-        if (data.chainType == ChainType.EXECUTABLE && data.executable != null) {
-            return data.chainType + "#" + data.executable.toGenericString();
-        }
-        String params = Arrays.toString(data.parameterTypes);
-        return data.chainType + "#" + data.methodName + "#" + params;
     }
 
     /**

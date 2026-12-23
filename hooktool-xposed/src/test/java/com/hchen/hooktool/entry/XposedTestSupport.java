@@ -16,31 +16,23 @@
  *
  * Copyright (C) 2024–2026 HChenX
  */
-package com.hchen.hooktool.util;
+package com.hchen.hooktool.entry;
 
-import androidx.annotation.NonNull;
-
-import java.time.Duration;
-import java.time.Instant;
+import io.github.libxposed.api.XposedInterface;
+import io.github.libxposed.api.XposedInterfaceWrapper;
 
 /**
- * 耗时统计工具类。
- *
- * @author 焕晨HChen
+ * 测试辅助：把假的 XposedInterface 包装后注入包级私有的 ModuleData.setWrapper。
  */
-public final class Timing {
-    private Timing() {
+public final class XposedTestSupport {
+    private XposedTestSupport() {
     }
 
-    /**
-     * 统计指定代码块的执行耗时。
-     *
-     * @param action 待执行的代码块
-     * @return 耗时毫秒数
-     */
-    public static long measure(@NonNull Runnable action) {
-        Instant start = Instant.now();
-        action.run();
-        return Duration.between(start, Instant.now()).toMillis();
+    public static XposedInterfaceWrapper installWrapper(XposedInterface base) {
+        XposedInterfaceWrapper wrapper = new XposedInterfaceWrapper();
+        wrapper.attachFramework(base, () -> {
+        });
+        ModuleData.setWrapper(wrapper);
+        return wrapper;
     }
 }

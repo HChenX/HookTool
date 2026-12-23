@@ -18,12 +18,12 @@
  */
 package com.hchen.app.hook;
 
-import com.hchen.app.demo.Target;
 import com.hchen.hooktool.hook.AbsHook;
 import com.hchen.hooktool.hook.Hook;
 import com.hchen.hooktool.log.AndroidLog;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import io.github.libxposed.api.XposedInterface;
@@ -31,17 +31,19 @@ import io.github.libxposed.api.XposedInterface;
 /**
  * Hook 门面的基础用法。
  * <p>
- * 覆盖方法、静态方法、构造函数、静态初始化块、同名方法批量安装与完全拦截。
+ * 统一使用默认类加载器的类名重载：无需先取 {@code Class}，写法最简。
+ * 覆盖方法、构造函数、静态初始化块、同名方法批量安装与一行式工厂。
  *
  * @author 焕晨HChen
  */
 public final class BasicHooks implements DemoHook {
     private static final String TAG = "BasicHooks";
+    private static final String TARGET = "com.hchen.app.demo.Target";
     private final List<XposedInterface.HookHandle> mHandles = new ArrayList<>();
 
     @Override
     public void install() {
-        mHandles.add(Hook.hookMethod(Target.class, "greet", String.class, new AbsHook() {
+        mHandles.add(Hook.hookMethod(TARGET, "greet", String.class, new AbsHook() {
             @Override
             public void before() {
                 AndroidLog.logD(TAG, "greet 参数: " + getArg(0));
@@ -54,37 +56,48 @@ public final class BasicHooks implements DemoHook {
             }
         }));
 
-        mHandles.add(Hook.hookMethod(Target.class, "add", int.class, int.class,
-            Hook.returnResult(100)));
+        // proceed 可改写原方法调用，onThrow 可消费异常。
+        mHandles.add(Hook.hookMethod(TARGET, "getSecret", new AbsHook() {
+            @Override
+            public Object proceed(XposedInterface.Chain chain) throws Throwable {
+                return "hooked:" + chain.proceed();
+            }
 
-        mHandles.add(Hook.hookConstructor(Target.class, String.class, new AbsHook() {
+            @Override
+            public boolean onThrow(Stage stage, Throwable throwable) {
+                AndroidLog.logW(TAG, "getSecret 异常: " + stage, throwable);
+                return true;
+            }
+        }));
+
+        // 一行式工厂：returnResult 跳过原方法、doNothing 返回 null、setArg 替换参数。
+        mHandles.add(Hook.hookMethod(TARGET, "add", int.class, int.class, Hook.returnResult(100)));
+        mHandles.add(Hook.hookMethod(TARGET, "noise", Hook.doNothing()));
+        mHandles.add(Hook.hookMethod(TARGET, "describe", String.class, Hook.setArg(0, "hooktool:")));
+
+        mHandles.add(Hook.hookConstructor(TARGET, String.class, new AbsHook() {
             @Override
             public void after() {
                 AndroidLog.logD(TAG, "构造完成: " + getThisObject());
             }
         }));
 
-        mHandles.add(Hook.hookClassInitializer(Target.class, new AbsHook() {
+        mHandles.add(Hook.hookClassInitializer(TARGET, new AbsHook() {
             @Override
             public void after() {
                 AndroidLog.logD(TAG, "静态初始化块执行完成");
             }
         }));
 
-        for (XposedInterface.HookHandle handle : Hook.hookAllMethod(Target.class, "describe",
-            new AbsHook() {
-                @Override
-                public void before() {
-                    AndroidLog.logD(TAG, "describe 被调用: " + getExecutable());
-                }
-            })) {
-            mHandles.add(handle);
-        }
-
-        mHandles.add(Hook.hookMethod(Target.class, "noise", Hook.doNothing()));
+        Collections.addAll(mHandles, Hook.hookAllMethod(TARGET, "describe", new AbsHook() {
+            @Override
+            public void before() {
+                AndroidLog.logD(TAG, "describe 被调用: " + getExecutable());
+            }
+        }));
 
         XposedInterface.HookHandle absent =
-            Hook.hookMethodIfExists(Target.class, "absent", Hook.doNothing());
+            Hook.hookMethodIfExists(TARGET, "absent", Hook.doNothing());
         AndroidLog.logD(TAG, "absent 方法安装结果: " + absent);
     }
 

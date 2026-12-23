@@ -24,7 +24,6 @@ import com.hchen.hooktool.config.HookConfig;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
-import java.util.Collections;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -36,8 +35,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * @author 焕晨HChen
  */
 public final class LogExpand {
-    private static volatile Set<String> sCachedPaths = Collections.emptySet();
-    private static volatile Set<String> sCachedIgnores = Collections.emptySet();
+    private static final Object CACHE_LOCK = new Object();
+    private static volatile Set<String> sCachedPaths = Set.of();
+    private static volatile Set<String> sCachedIgnores = Set.of();
     private static final ConcurrentHashMap<String, String> TAG_CACHE = new ConcurrentHashMap<>();
 
     private LogExpand() {
@@ -75,16 +75,18 @@ public final class LogExpand {
     /**
      * 根据调用栈推断日志标签。
      * <p>
-     * 未命中配置路径时返回 {@link HookConfig#getLogTag()}。
+     * 未配置展开路径时直接返回 {@link HookConfig#getLogTag()}，不遍历调用栈；
+     * 未命中配置路径时同样返回 {@link HookConfig#getLogTag()}。
      *
      * @return 日志标签
      */
     @NonNull
     public static String getTag() {
         Set<String> logExpandPaths = HookConfig.getLogExpandPaths();
+        if (logExpandPaths.isEmpty()) return HookConfig.getLogTag();
+
         Set<String> ignoreClassNames = HookConfig.getLogExpandIgnoreClassNames();
         refreshConfigCache(logExpandPaths, ignoreClassNames);
-        if (logExpandPaths.isEmpty()) return HookConfig.getLogTag();
 
         StackTraceElement[] elements = Thread.currentThread().getStackTrace();
 
@@ -122,10 +124,14 @@ public final class LogExpand {
     }
 
     private static void refreshConfigCache(@NonNull Set<String> paths, @NonNull Set<String> ignores) {
-        if (!sCachedPaths.equals(paths) || !sCachedIgnores.equals(ignores)) {
-            sCachedPaths = paths;
-            sCachedIgnores = ignores;
-            TAG_CACHE.clear();
+        // HookConfig 的 getter 返回不可变快照引用：引用不同即配置已换新，无需 equals 比较。
+        if (sCachedPaths == paths && sCachedIgnores == ignores) return;
+        synchronized (CACHE_LOCK) {
+            if (sCachedPaths != paths || sCachedIgnores != ignores) {
+                sCachedPaths = paths;
+                sCachedIgnores = ignores;
+                TAG_CACHE.clear();
+            }
         }
     }
 }

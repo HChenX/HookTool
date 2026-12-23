@@ -12,4 +12,11 @@ android {
 
 dependencies {
     compileOnly libs.annotation
+
+    testImplementation libs.junit.jupiter
+    testRuntimeOnly libs.junit.platform.launcher
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
 }

@@ -23,8 +23,6 @@ import androidx.annotation.Nullable;
 
 import com.hchen.hooktool.entry.ModuleData;
 
-import java.util.Objects;
-
 import io.github.libxposed.api.XposedInterface;
 
 /**
@@ -43,9 +41,7 @@ final class HookBridge {
      * @param builder 用于配置拦截参数并最终创建钩子的 Xposed API 构建器
      */
     HookBridge(@NonNull XposedInterface.HookBuilder builder) {
-        this.mBuilder = builder;
-        this.mKey = null;
-        this.mIsStatic = false;
+        this(builder, null, false);
     }
 
     /**
@@ -53,7 +49,7 @@ final class HookBridge {
      *
      * @param builder  用于配置拦截参数并最终创建钩子的 Xposed API 构建器
      * @param key      声明类的全限定类名，用于热重载时按类去重存储 {@code thisObject}；为 {@code null} 表示不参与热重载的自动状态管理
-     * @param isStatic 是否为静态上下文；静态钩子在热重载时不会读取/写入 {@code thisObject}
+     * @param isStatic 当前安装的可执行对象是否为静态；非静态时把 {@link AbsHook#mHasInstanceMethod} 置为 true，不会覆写为 false
      */
     HookBridge(@NonNull XposedInterface.HookBuilder builder,
                @Nullable String key, boolean isStatic) {
@@ -101,7 +97,6 @@ final class HookBridge {
      */
     @NonNull
     public XposedInterface.HookHandle intercept(@NonNull AbsHook absHook) {
-        Objects.requireNonNull(mBuilder);
         setPriority(absHook.mPriority);
         if (absHook.mId != null) {
             setId(absHook.mId);
@@ -112,7 +107,9 @@ final class HookBridge {
         if (mKey != null) {
             absHook.setKey(mKey);
         }
-        absHook.mIsStatic = mIsStatic;
+        if (!mIsStatic) {
+            absHook.mHasInstanceMethod = true;
+        }
         XposedInterface.HookHandle handle = mBuilder.intercept(new XposedInterface.Hooker() {
             @Override
             @Nullable

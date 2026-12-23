@@ -59,6 +59,7 @@ public final class DeviceTool {
     // ----------------------- 版本信息 -------------------------
 
     private static final String VERSION_PROPERTY_MIUI = "ro.miui.ui.version.name";
+    private static final String MIUI_BUILD_CLASS = "miui.os.Build";
     private static final String VERSION_PROPERTY_HYPER_OS = "ro.mi.os.version.name";
     private static final String VERSION_PROPERTY_XIAOMI_MARKET = "ro.product.marketname";
     private static final String[] VERSION_PROPERTY_XIAOMI = {"ro.mi.os.version.incremental", "ro.build.version.incremental"};
@@ -84,6 +85,9 @@ public final class DeviceTool {
      * 三星设备品牌名称数组，包含 {@code "samsung"}。
      */
     private static final String[] DEVICE_SAMSUNG = {"samsung"};
+    private static final List<String> XIAOMI_BRANDS = List.of(DEVICE_XIAOMI);
+    private static final List<String> COLOROS_BRANDS = List.of(DEVICE_COLOROS);
+    private static final List<String> SAMSUNG_BRANDS = List.of(DEVICE_SAMSUNG);
 
     /**
      * 读取当前设备的 MIUI 主版本号。
@@ -104,7 +108,7 @@ public final class DeviceTool {
      * @return HyperOS 版本号（如 {@code 2f}、{@code 3f}），非 HyperOS 环境返回 {@code 0f}
      */
     public static float getHyperOSVersion() {
-        return Math.max(0f, parseHyperOSVersion(getProp(VERSION_PROPERTY_HYPER_OS)));
+        return Math.max(0f, parseVersion(getProp(VERSION_PROPERTY_HYPER_OS)));
     }
 
     /**
@@ -141,7 +145,7 @@ public final class DeviceTool {
      * @param raw 系统属性原始值
      * @return 解析结果；无法解析时返回 {@code -1f}
      */
-    private static float parseHyperOSVersion(@NonNull String raw) {
+    private static float parseVersion(@NonNull String raw) {
         Matcher matcher = VERSION_PATTERN.matcher(raw.trim());
         if (!matcher.find()) {
             return -1f;
@@ -271,19 +275,18 @@ public final class DeviceTool {
      * @return 主版本匹配且小版本满足比较条件时返回 {@code true}
      */
     public static boolean isHyperOSSmallVersion(float osVersion, int smallVersion, @NonNull RangeMode mode) {
-        if (isHyperOSVersion(osVersion, RangeMode.EQ)) {
-            String versionName = getXiaomiIncrementalVersion();
-            String[] vs = versionName.trim().split("\\.");
-            if (vs.length >= 3) {
-                try {
-                    return mode.matches(Integer.parseInt(vs[2]), smallVersion);
-                } catch (NumberFormatException e) {
-                    return false;
-                }
-            }
+        if (!isHyperOSVersion(osVersion, RangeMode.EQ)) {
             return false;
         }
-        return false;
+        String[] vs = getXiaomiIncrementalVersion().trim().split("\\.");
+        if (vs.length < 3) {
+            return false;
+        }
+        try {
+            return mode.matches(Integer.parseInt(vs[2]), smallVersion);
+        } catch (NumberFormatException e) {
+            return false;
+        }
     }
 
     /**
@@ -296,33 +299,7 @@ public final class DeviceTool {
      * @return 满足比较条件时返回 {@code true}
      */
     public static boolean isColorOSVersion(float version, @NonNull RangeMode mode) {
-        String v = getProp(VERSION_PROPERTY_COLOROS);
-        return mode.matches(parseVersionFloat(v), version);
-    }
-
-    /**
-     * 将版本字符串解析为浮点数；支持多段版本串（如 {@code "2.0.201.0"}）取前两段解析，解析失败返回 {@code -1f} 表示无法判定。
-     *
-     * @param raw 版本字符串
-     * @return 解析得到的版本号；无法解析时返回 {@code -1f}
-     */
-    private static float parseVersionFloat(String raw) {
-        if (TextUtils.isEmpty(raw)) {
-            return -1f;
-        }
-        try {
-            return Float.parseFloat(raw);
-        } catch (NumberFormatException e) {
-            String[] parts = raw.split("\\.");
-            if (parts.length >= 2) {
-                try {
-                    return Float.parseFloat(parts[0] + "." + parts[1]);
-                } catch (NumberFormatException ignore) {
-                    return -1f;
-                }
-            }
-            return -1f;
-        }
+        return mode.matches(parseVersion(getProp(VERSION_PROPERTY_COLOROS)), version);
     }
 
     // ----------------------- 品牌 / ROM 判定 -------------------------
@@ -334,7 +311,7 @@ public final class DeviceTool {
      */
     @NonNull
     public static List<String> getXiaomiBrands() {
-        return List.of(DEVICE_XIAOMI);
+        return XIAOMI_BRANDS;
     }
 
     /**
@@ -344,7 +321,7 @@ public final class DeviceTool {
      */
     @NonNull
     public static List<String> getColorOSBrands() {
-        return List.of(DEVICE_COLOROS);
+        return COLOROS_BRANDS;
     }
 
     /**
@@ -354,7 +331,7 @@ public final class DeviceTool {
      */
     @NonNull
     public static List<String> getSamsungBrands() {
-        return List.of(DEVICE_SAMSUNG);
+        return SAMSUNG_BRANDS;
     }
 
     /**
@@ -417,8 +394,7 @@ public final class DeviceTool {
             if (name == null) {
                 continue;
             }
-            String lower = name.toLowerCase(Locale.ROOT);
-            if (BRAND_LOWER.equals(lower) || MANUFACTURER_LOWER.equals(lower)) {
+            if (BRAND_LOWER.equalsIgnoreCase(name) || MANUFACTURER_LOWER.equalsIgnoreCase(name)) {
                 return true;
             }
         }
@@ -433,7 +409,7 @@ public final class DeviceTool {
      * @return 当前 MIUI 为国际版时返回 {@code true}
      */
     public static boolean isMiuiInternational() {
-        return Boolean.TRUE.equals(Reflect.getStaticObjectFieldIfExists("miui.os.Build", "IS_INTERNATIONAL_BUILD"));
+        return getMiuiBuildFlag("IS_INTERNATIONAL_BUILD");
     }
 
     // ----------------------- 平板识别 -------------------------
@@ -463,7 +439,11 @@ public final class DeviceTool {
      * @return 是小米平板时返回 {@code true}
      */
     public static boolean isXiaomiPad() {
-        return Boolean.TRUE.equals(Reflect.getStaticObjectFieldIfExists("miui.os.Build", "IS_TABLET"));
+        return getMiuiBuildFlag("IS_TABLET");
+    }
+
+    private static boolean getMiuiBuildFlag(@NonNull String fieldName) {
+        return Boolean.TRUE.equals(Reflect.getStaticObjectFieldIfExists(MIUI_BUILD_CLASS, fieldName));
     }
 
     private static boolean isPadByProp() {
@@ -485,9 +465,7 @@ public final class DeviceTool {
         DisplayMetrics dm = context.getResources().getDisplayMetrics();
         // xdpi/ydpi 为 0 时（异常 ROM）避免除零产生 Infinity 误判平板。
         if (dm.xdpi == 0f || dm.ydpi == 0f) return false;
-        double x = Math.pow(bounds.width() / dm.xdpi, 2);
-        double y = Math.pow(bounds.height() / dm.ydpi, 2);
-        return Math.sqrt(x + y) >= PAD_DIAGONAL_INCHES;
+        return Math.hypot(bounds.width() / dm.xdpi, bounds.height() / dm.ydpi) >= PAD_DIAGONAL_INCHES;
     }
 
     private static boolean isPadByApi(@NonNull Context context) {

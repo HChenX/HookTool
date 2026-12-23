@@ -15,6 +15,7 @@ dependencies {
     compileOnly libs.xposed
 
     testImplementation libs.junit.jupiter
+    testImplementation libs.xposed
     testRuntimeOnly libs.junit.platform.launcher
 }
 

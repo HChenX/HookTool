@@ -28,7 +28,6 @@ import com.hchen.hooktool.host.Host;
 
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Function;
 
 /**
  * SharedPreferences 封装工具类。
@@ -89,23 +88,14 @@ public final class PrefsTool {
     private static SharedPreferences createSharedPreferences(@NonNull String prefsName) {
         String resolvedName = initPrefsName(prefsName);
         String key = Host.get().modulePackageName() + "|" + resolvedName;
-        return sHostPreferences.computeIfAbsent(key, new Function<String, SharedPreferences>() {
-            @Override
-            public SharedPreferences apply(String k) {
-                return Host.get().remotePrefs(resolvedName);
-            }
-        });
+        return sHostPreferences.computeIfAbsent(key, k -> Host.get().remotePrefs(resolvedName));
     }
 
     private static SharedPreferences createSharedPreferences(@NonNull Context context, @NonNull String prefsName) {
         String resolvedName = initPrefsName(prefsName);
         String key = context.getPackageName() + "|" + resolvedName;
-        return sModulePreferences.computeIfAbsent(key, new Function<String, SharedPreferences>() {
-            @Override
-            public SharedPreferences apply(String k) {
-                return context.getSharedPreferences(resolvedName, Context.MODE_PRIVATE);
-            }
-        });
+        return sModulePreferences.computeIfAbsent(key,
+            k -> context.getSharedPreferences(resolvedName, Context.MODE_PRIVATE));
     }
 
     /**
@@ -117,15 +107,18 @@ public final class PrefsTool {
      */
     @NonNull
     private static String initPrefsName(@NonNull String name) {
-        if (name.isEmpty()) {
-            if (HookConfig.getPrefsName().isEmpty()) {
-                if (Host.get().modulePackageName().isEmpty())
-                    throw new IllegalArgumentException(
-                        "Unable to determine prefs name: call HookConfig.setPrefsName() or run in the module process.");
-
-                return Host.get().modulePackageName().toLowerCase(Locale.ROOT) + "_prefs";
-            }
-            return HookConfig.getPrefsName();
-        } else return name;
+        if (!name.isEmpty()) {
+            return name;
+        }
+        String configuredName = HookConfig.getPrefsName();
+        if (!configuredName.isEmpty()) {
+            return configuredName;
+        }
+        String packageName = Host.get().modulePackageName();
+        if (packageName.isEmpty()) {
+            throw new IllegalArgumentException(
+                "Unable to determine prefs name: call HookConfig.setPrefsName() or run in the module process.");
+        }
+        return packageName.toLowerCase(Locale.ROOT) + "_prefs";
     }
 }

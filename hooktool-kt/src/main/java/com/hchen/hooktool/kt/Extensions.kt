@@ -23,11 +23,27 @@ package com.hchen.hooktool.kt
 /**
  * 带类型检查地读取参数。
  *
+ * 下标越界时抛出 [IndexOutOfBoundsException]；需要越界安全读取请用 [argOrNull]。
+ *
  * @param index 参数下标
  * @return 类型匹配时返回参数值，否则返回 null
  */
 @JvmSynthetic
 inline fun <reified T> HookFrame.argAs(index: Int): T? = arg(index) as? T
+
+/**
+ * 带下标范围与类型检查地读取参数。
+ *
+ * 下标越界或类型不匹配时返回 null。
+ *
+ * @param index 参数下标
+ * @return 类型匹配时返回参数值，否则返回 null
+ */
+@JvmSynthetic
+inline fun <reified T> HookFrame.argOrNull(index: Int): T? {
+    if (index < 0 || index >= argCount) return null
+    return arg(index) as? T
+}
 
 /**
  * 带类型检查地读取返回值。
